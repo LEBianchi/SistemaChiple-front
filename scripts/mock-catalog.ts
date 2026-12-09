@@ -1,0 +1,388 @@
+/**
+ * Fase 3 del MOCK: catálogo, stock (con kardex), proveedores, clientes, ingresos y preventa.
+ * Mismo contrato que la API real (rutas, DTOs y códigos de error). Datos de ejemplo de un mayorista de golosinas.
+ */
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import { randomUUID } from 'node:crypto'
+
+type Role = 'Admin' | 'Warehouse' | 'Salesperson'
+interface AuthUser { id: string; fullName: string; role: Role; isActive: boolean }
+
+export interface MockContext {
+  send: (res: ServerResponse, status: number, body?: unknown) => void
+  problem: (res: ServerResponse, status: number, code: string, detail: string, errors?: Record<string, string[]>) => void
+  readJson: <T>(req: IncomingMessage) => Promise<T>
+  users: () => AuthUser[]
+}
+
+const nowIso = () => new Date().toISOString()
+const daysAgo = (d: number) => new Date(Date.now() - d * 86_400_000).toISOString()
+const round2 = (n: number) => Math.round(n * 100) / 100
+
+// ---------------------------------------------------------------- datos
+interface Category { id: string; name: string; isActive: boolean }
+interface Supplier { id: string; name: string; taxId: string | null; phone: string | null; isActive: boolean }
+interface Product {
+  id: string; code: string; name: string; brand: string | null; categoryId: string | null; preferredSupplierId: string | null
+  presentationId: string; unitsPerBulk: number; price: number; barcode: string | null; minStock: number; isActive: boolean
+  rowVersion: number; updatedAt: string | null
+}
+interface Movement { id: string; productId: string; occurredAt: string; type: string; quantity: number; balanceAfter: number; reason: string | null; referenceType: string; referenceId: string | null; userId: string }
+interface Customer { id: string; code: string; businessName: string; salespersonId: string | null; isActive: boolean; rowVersion: number; createdAt: string }
+interface ReceiptLine { id: string; productId: string; presentationId: string; quantity: number; unitCost: number }
+interface Receipt {
+  id: string; status: 'Draft' | 'Confirmed' | 'Discarded'; supplierId: string | null; supplierInvoiceNumber: string | null; invoiceDate: string | null
+  notes: string | null; lines: ReceiptLine[]; createdAt: string; createdById: string; confirmedAt: string | null; confirmedById: string | null; rowVersion: number
+}
+
+const categories: Category[] = []
+const suppliers: Supplier[] = []
+const products: Product[] = []
+const stock = new Map<string, number>() // productId => unidades
+const movements: Movement[] = []
+const customers: Customer[] = []
+const receipts: Receipt[] = []
+let productSeq = 0
+let customerSeq = 0
+let seeded = false
+
+export function isValidGs1(v: string) {
+  if (!/^\d+$/.test(v) || ![8, 12, 13, 14].includes(v.length)) return false
+  let sum = 0
+  for (let i = v.length - 2; i >= 0; i--) sum += (v.length - 2 - i) % 2 === 0 ? Number(v[i]) * 3 : Number(v[i])
+  return (10 - (sum % 10)) % 10 === Number(v[v.length - 1])
+}
+function withCheckDigit(body: string) {
+  let sum = 0
+  for (let i = body.length - 1, w = 0; i >= 0; i--, w++) sum += Number(body[i]) * (w % 2 === 0 ? 3 : 1)
+  return body + ((10 - (sum % 10)) % 10)
+}
+
+function seed(ctx: MockContext) {
+  if (seeded) return
+  seeded = true
+  const cat = (name: string) => { const c = { id: randomUUID(), name, isActive: true }; categories.push(c); return c.id }
+  const alfajores = cat('Alfajores'), golosinas = cat('Golosinas'), galletitas = cat('Galletitas'), chicles = cat('Chicles y caramelos'), bebidas = cat('Bebidas')
+  const sup = (name: string, taxId: string | null, phone: string | null) => { const s = { id: randomUUID(), name, taxId, phone, isActive: true }; suppliers.push(s); return s.id }
+  const arcor = sup('Arcor SAIC', '30502793175', '0800-888-2726'), mondelez = sup('Mondelez Argentina', null, null), georgalos = sup('Georgalos', null, '3814123456')
+
+  const seedProducts: [string, string, string, string, number, number, number, number][] = [
+    // nombre, marca, categoría, proveedor, unidades x bulto, precio bulto, bultos en stock, mínimo
+    ['Alfajor Triple Chocolate', 'Guaymallén', alfajores, georgalos, 24, 18_500, 30, 5],
+    ['Alfajor Simple Blanco', 'Guaymallén', alfajores, georgalos, 24, 14_200, 4, 5],
+    ['Alfajor Jorgito Chocolate', 'Jorgito', alfajores, georgalos, 18, 21_300, 0, 3],
+    ['Alfajor Milka Mousse', 'Milka', alfajores, mondelez, 12, 19_800, 12, 4],
+    ['Chupetín Pico Dulce', 'Arcor', golosinas, arcor, 50, 9_000, 8, 2],
+    ['Bon o Bon Leche', 'Arcor', golosinas, arcor, 30, 15_600, 2, 3],
+    ['Mantecol 110 g', 'Georgalos', golosinas, georgalos, 20, 32_500, 6, 2],
+    ['Galletitas Oreo 118 g', 'Oreo', galletitas, mondelez, 24, 27_400, 15, 5],
+    ['Galletitas Rumba', 'Bagley', galletitas, arcor, 30, 22_100, 0, 4],
+    ['Chicle Beldent Menta', 'Beldent', chicles, mondelez, 20, 11_900, 25, 5],
+    ['Caramelos Butter Toffees', 'Arcor', chicles, arcor, 12, 16_400, 9, 0],
+    ['Agua mineral 500 ml', 'Villavicencio', bebidas, null as unknown as string, 12, 8_700, 3, 0],
+  ]
+  const admin = ctx.users().find((u) => u.role === 'Admin')!
+  seedProducts.forEach(([name, brand, categoryId, supplierId, units, price, bulks, min], i) => {
+    const p: Product = {
+      id: randomUUID(), code: `P${String(++productSeq).padStart(5, '0')}`, name, brand, categoryId, preferredSupplierId: supplierId ?? null,
+      presentationId: randomUUID(), unitsPerBulk: units, price, barcode: withCheckDigit(`77900${String(40000 + i * 37).padStart(7, '0')}`),
+      minStock: min, isActive: true, rowVersion: 1, updatedAt: null,
+    }
+    products.push(p)
+    stock.set(p.id, 0)
+    if (bulks > 0) addMovement(p.id, 'InitialLoad', bulks * units, 'Carga inicial (datos de ejemplo)', 'None', null, admin.id, daysAgo(3))
+  })
+
+  const sellers = ctx.users().filter((u) => u.role === 'Salesperson')
+  const names = ['Kiosco El Pibe', 'Maxikiosco 24 hs', 'Drugstore La Esquina', 'Kiosco Don Tito', 'Despensa Mary', 'Kiosco Escolar San Martín', 'Polirrubro Los Hermanos', 'Kiosco La Parada']
+  names.forEach((businessName, i) =>
+    customers.push({ id: randomUUID(), code: `C${String(++customerSeq).padStart(5, '0')}`, businessName, salespersonId: i === 7 ? null : (sellers[i % sellers.length]?.id ?? null), isActive: true, rowVersion: 1, createdAt: daysAgo(10 - i) }),
+  )
+}
+
+function addMovement(productId: string, type: string, quantity: number, reason: string | null, referenceType: string, referenceId: string | null, userId: string, at = nowIso()) {
+  const balance = (stock.get(productId) ?? 0) + quantity
+  stock.set(productId, balance)
+  movements.push({ id: randomUUID(), productId, occurredAt: at, type, quantity, balanceAfter: balance, reason, referenceType, referenceId, userId })
+}
+
+// ---------------------------------------------------------------- DTOs
+function stockLevel(p: Product) {
+  const baseUnits = stock.get(p.id) ?? 0
+  const bulks = Math.floor(baseUnits / p.unitsPerBulk)
+  const status = bulks <= 0 ? 'Out' : p.minStock > 0 && bulks <= p.minStock ? 'Low' : 'Ok'
+  return { baseUnits, bulks, looseUnits: baseUnits % p.unitsPerBulk, status }
+}
+const productDto = (p: Product) => ({
+  id: p.id, code: p.code, name: p.name, brand: p.brand, categoryId: p.categoryId,
+  categoryName: categories.find((c) => c.id === p.categoryId)?.name ?? null,
+  preferredSupplierId: p.preferredSupplierId, preferredSupplierName: suppliers.find((s) => s.id === p.preferredSupplierId)?.name ?? null,
+  presentationId: p.presentationId, presentationName: 'Bulto', unitsPerBulk: p.unitsPerBulk, price: p.price, barcode: p.barcode,
+  minStock: p.minStock, stock: stockLevel(p), isActive: p.isActive, canChangeUnitsPerBulk: !movements.some((m) => m.productId === p.id),
+  rowVersion: p.rowVersion, updatedAt: p.updatedAt,
+})
+const userName = (ctx: MockContext, id: string | null) => ctx.users().find((u) => u.id === id)?.fullName ?? null
+const customerDto = (ctx: MockContext, c: Customer) => ({ ...c, salespersonName: userName(ctx, c.salespersonId) })
+function receiptLineDto(l: ReceiptLine) {
+  const p = products.find((x) => x.id === l.productId)!
+  return { id: l.id, productId: p.id, productCode: p.code, productName: p.name, rawDescription: p.name, presentationId: l.presentationId, presentationName: 'Bulto', unitsPerPresentation: p.unitsPerBulk, quantity: l.quantity, unitCost: l.unitCost, subtotal: round2(l.quantity * l.unitCost) }
+}
+const totalCost = (r: Receipt) => round2(r.lines.reduce((acc, l) => acc + l.quantity * l.unitCost, 0))
+const receiptDto = (ctx: MockContext, r: Receipt) => ({
+  id: r.id, status: r.status, source: 'Manual', supplierId: r.supplierId, supplierName: suppliers.find((s) => s.id === r.supplierId)?.name ?? null,
+  supplierInvoiceNumber: r.supplierInvoiceNumber, invoiceDate: r.invoiceDate, notes: r.notes, totalCost: totalCost(r), createdAt: r.createdAt,
+  createdByName: userName(ctx, r.createdById), confirmedAt: r.confirmedAt, confirmedByName: userName(ctx, r.confirmedById), rowVersion: r.rowVersion,
+  lines: r.lines.map(receiptLineDto),
+})
+
+// ---------------------------------------------------------------- helpers
+const terms = (s: string | null) => (s ?? '').trim().toLowerCase().split(/\s+/).filter(Boolean)
+function matchesProduct(p: Product, search: string | null) {
+  const raw = (search ?? '').trim().replace(/[\s-]/g, '')
+  if (/^\d{8,}$/.test(raw)) return p.barcode === raw || p.code === raw
+  return terms(search).every((t) => [p.name, p.brand ?? '', p.code].some((f) => f.toLowerCase().includes(t)))
+}
+function paged<T>(items: T[], url: URL) {
+  const page = Math.max(Number(url.searchParams.get('page') ?? 1) || 1, 1)
+  const pageSize = Math.min(Math.max(Number(url.searchParams.get('pageSize') ?? 25) || 25, 1), 100)
+  return { items: items.slice((page - 1) * pageSize, page * pageSize), total: items.length, page, pageSize }
+}
+const bool = (v: string | null) => (v === null ? undefined : v === 'true')
+const backOffice = (u: AuthUser) => u.role === 'Admin' || u.role === 'Warehouse'
+const sales = (u: AuthUser) => u.role === 'Admin' || u.role === 'Salesperson'
+
+/** Devuelve true si atendió la ruta. */
+export async function handleCatalog(ctx: MockContext, req: IncomingMessage, res: ServerResponse, url: URL, user: AuthUser): Promise<boolean> {
+  seed(ctx)
+  const { send, problem, readJson } = ctx
+  const path = url.pathname
+  const method = req.method ?? 'GET'
+  const q = url.searchParams
+  const forbid = () => (problem(res, 403, 'forbidden', 'Tu rol no tiene acceso a esta operación.'), true)
+  const invalid = (errors: Record<string, string[]>) => (problem(res, 400, 'validation_error', 'Revisá los campos marcados.', errors), true)
+  const idMatch = (base: string) => path.match(new RegExp(`^${base}/([^/]+)(?:/([a-z-]+))?$`))
+
+  // ---------- Categorías ----------
+  if (path === '/api/categories' && method === 'GET') {
+    const active = bool(q.get('isActive'))
+    send(res, 200, categories.filter((c) => active === undefined || c.isActive === active).sort((a, b) => a.name.localeCompare(b.name))
+      .map((c) => ({ ...c, productCount: products.filter((p) => p.categoryId === c.id).length })))
+    return true
+  }
+  if (path.startsWith('/api/categories')) {
+    if (!backOffice(user)) return forbid()
+    const m = idMatch('/api/categories')
+    const body = method === 'POST' || method === 'PUT' ? await readJson<{ name?: string }>(req) : {}
+    const name = body.name?.trim() ?? ''
+    if ((path === '/api/categories' && method === 'POST') || (m && !m[2] && method === 'PUT')) {
+      if (!name) return invalid({ name: ['El nombre es obligatorio.'] })
+      if (categories.some((c) => c.name.toLowerCase() === name.toLowerCase() && c.id !== m?.[1])) return (problem(res, 409, 'category_name_taken', `Ya existe la categoría '${name}'.`), true)
+      if (m) { const c = categories.find((x) => x.id === m[1]); if (!c) return (problem(res, 404, 'not_found', 'No se encontró la categoría.'), true); c.name = name; send(res, 200, { ...c, productCount: products.filter((p) => p.categoryId === c.id).length }); return true }
+      const c = { id: randomUUID(), name, isActive: true }; categories.push(c); send(res, 201, { ...c, productCount: 0 }); return true
+    }
+    if (m && (m[2] === 'activate' || m[2] === 'deactivate')) { const c = categories.find((x) => x.id === m[1]); if (c) c.isActive = m[2] === 'activate'; send(res, 204); return true }
+  }
+
+  // ---------- Proveedores ----------
+  if (path.startsWith('/api/suppliers')) {
+    if (!backOffice(user)) return forbid()
+    if (path === '/api/suppliers' && method === 'GET') {
+      const active = bool(q.get('isActive'))
+      send(res, 200, suppliers.filter((s) => (active === undefined || s.isActive === active) && terms(q.get('search')).every((t) => s.name.toLowerCase().includes(t) || (s.taxId ?? '').includes(t))).sort((a, b) => a.name.localeCompare(b.name)))
+      return true
+    }
+    const m = idMatch('/api/suppliers')
+    if ((path === '/api/suppliers' && method === 'POST') || (m && !m[2] && method === 'PUT')) {
+      const body = await readJson<{ name?: string; taxId?: string | null; phone?: string | null }>(req)
+      const name = body.name?.trim() ?? ''
+      const taxId = body.taxId ? body.taxId.replace(/[-. ]/g, '') : null
+      if (!name) return invalid({ name: ['El nombre es obligatorio.'] })
+      if (taxId && !/^\d{11}$/.test(taxId)) return invalid({ taxId: ['El CUIT tiene que tener 11 números (con o sin guiones).'] })
+      if (suppliers.some((s) => s.name.toLowerCase() === name.toLowerCase() && s.id !== m?.[1])) return (problem(res, 409, 'supplier_name_taken', `Ya existe el proveedor '${name}'.`), true)
+      if (taxId && suppliers.some((s) => s.taxId === taxId && s.id !== m?.[1])) return (problem(res, 409, 'supplier_tax_id_taken', `Ya hay un proveedor con el CUIT ${taxId}.`), true)
+      if (m) { const s = suppliers.find((x) => x.id === m[1])!; Object.assign(s, { name, taxId, phone: body.phone?.trim() || null }); send(res, 200, s); return true }
+      const s = { id: randomUUID(), name, taxId, phone: body.phone?.trim() || null, isActive: true }; suppliers.push(s); send(res, 201, s); return true
+    }
+    if (m && (m[2] === 'activate' || m[2] === 'deactivate')) { const s = suppliers.find((x) => x.id === m[1]); if (s) s.isActive = m[2] === 'activate'; send(res, 204); return true }
+  }
+
+  // ---------- Productos ----------
+  if (path === '/api/stock/summary' && method === 'GET') {
+    if (!backOffice(user)) return forbid()
+    const levels = products.filter((p) => p.isActive).map((p) => stockLevel(p).status)
+    send(res, 200, { ok: levels.filter((s) => s === 'Ok').length, low: levels.filter((s) => s === 'Low').length, out: levels.filter((s) => s === 'Out').length })
+    return true
+  }
+  if (path.startsWith('/api/products')) {
+    if (!backOffice(user)) return forbid()
+    if (path === '/api/products' && method === 'GET') {
+      const active = bool(q.get('isActive'))
+      const list = products
+        .filter((p) => matchesProduct(p, q.get('search')))
+        .filter((p) => !q.get('categoryId') || p.categoryId === q.get('categoryId'))
+        .filter((p) => !q.get('supplierId') || p.preferredSupplierId === q.get('supplierId'))
+        .filter((p) => active === undefined || p.isActive === active)
+        .filter((p) => !q.get('stockStatus') || stockLevel(p).status === q.get('stockStatus'))
+        .sort((a, b) => a.name.localeCompare(b.name))
+      send(res, 200, paged(list.map(productDto), url)); return true
+    }
+    if (path === '/api/products/brands') { send(res, 200, [...new Set(products.map((p) => p.brand).filter(Boolean))].sort()); return true }
+
+    const m = idMatch('/api/products')
+    if ((path === '/api/products' && method === 'POST') || (m && !m[2] && method === 'PUT')) {
+      const b = await readJson<{ code?: string | null; name?: string; brand?: string | null; categoryId?: string | null; preferredSupplierId?: string | null; barcode?: string | null; unitsPerBulk?: number; price?: number; minStock?: number; rowVersion?: number }>(req)
+      const errors: Record<string, string[]> = {}
+      if (!b.name?.trim()) errors.name = ['El nombre es obligatorio.']
+      const barcode = b.barcode ? b.barcode.replace(/[\s-]/g, '') : null
+      if (barcode && !isValidGs1(barcode)) errors.barcode = ['Código de barras inválido: tiene que ser un EAN-8, EAN-13 o DUN-14 con su dígito verificador.']
+      if (!Number.isInteger(b.unitsPerBulk) || b.unitsPerBulk! < 1) errors.unitsPerBulk = ['Las unidades por bulto van de 1 a 10.000.']
+      if (typeof b.price !== 'number' || b.price < 0) errors.price = ['El precio no puede ser negativo.']
+      if (Object.keys(errors).length) return invalid(errors)
+      const existing = m ? products.find((p) => p.id === m[1]) : undefined
+      if (m && !existing) return (problem(res, 404, 'not_found', 'No se encontró el producto.'), true)
+      if (existing && b.rowVersion !== undefined && b.rowVersion !== existing.rowVersion) return (problem(res, 409, 'concurrency_conflict', 'Otro usuario modificó este producto mientras lo editabas. Cerrá el formulario y volvé a abrirlo.'), true)
+      const code = b.code?.trim().toUpperCase() || existing?.code || `P${String(++productSeq).padStart(5, '0')}`
+      if (products.some((p) => p.code === code && p.id !== existing?.id)) return (problem(res, 409, 'product_code_taken', `Ya existe un producto con el código '${code}'.`), true)
+      if (barcode && products.some((p) => p.barcode === barcode && p.id !== existing?.id)) return (problem(res, 409, 'barcode_taken', `El código de barras ${barcode} ya está cargado en otro producto.`), true)
+      const price = round2(b.price!)
+      if (existing && price !== existing.price && user.role !== 'Admin') return (problem(res, 403, 'price_change_forbidden', 'Solo un administrador puede cambiar precios.'), true)
+      if (existing && b.unitsPerBulk !== existing.unitsPerBulk && movements.some((x) => x.productId === existing.id))
+        return (problem(res, 422, 'units_per_bulk_locked', 'No se pueden cambiar las unidades por bulto de un producto que ya tuvo movimientos de stock. Creá un producto nuevo.'), true)
+      const data = { code, name: b.name!.trim(), brand: b.brand?.trim() || null, categoryId: b.categoryId ?? null, preferredSupplierId: b.preferredSupplierId ?? null, barcode, unitsPerBulk: b.unitsPerBulk!, price, minStock: b.minStock ?? 0 }
+      if (existing) { Object.assign(existing, data, { rowVersion: existing.rowVersion + 1, updatedAt: nowIso() }); send(res, 200, productDto(existing)); return true }
+      const p: Product = { id: randomUUID(), presentationId: randomUUID(), isActive: true, rowVersion: 1, updatedAt: null, ...data }
+      products.push(p); stock.set(p.id, 0); send(res, 201, productDto(p)); return true
+    }
+    const p = m ? products.find((x) => x.id === m[1]) : undefined
+    if (!p) return (problem(res, 404, 'not_found', 'No se encontró el producto.'), true)
+    if (!m![2] && method === 'GET') { send(res, 200, productDto(p)); return true }
+    if (m![2] === 'movements') {
+      const list = movements.filter((x) => x.productId === p.id).sort((a, b) => b.occurredAt.localeCompare(a.occurredAt))
+        .map((x) => ({ ...x, userName: userName(ctx, x.userId) ?? '—' }))
+      const pg = paged(list, new URL(url.toString().replace(/pageSize=\d+/, '') + `&pageSize=${q.get('pageSize') ?? 20}`))
+      send(res, 200, pg); return true
+    }
+    if (m![2] === 'activate' || m![2] === 'deactivate') { p.isActive = m![2] === 'activate'; p.rowVersion++; send(res, 204); return true }
+  }
+
+  // ---------- Clientes ----------
+  if (path.startsWith('/api/customers')) {
+    if (!backOffice(user)) return forbid()
+    if (path === '/api/customers/salespeople') {
+      send(res, 200, ctx.users().filter((u) => u.role === 'Salesperson' && u.isActive).map((u) => ({ id: u.id, fullName: u.fullName })).sort((a, b) => a.fullName.localeCompare(b.fullName)))
+      return true
+    }
+    if (path === '/api/customers' && method === 'GET') {
+      const active = bool(q.get('isActive'))
+      const list = customers
+        .filter((c) => terms(q.get('search')).every((t) => c.businessName.toLowerCase().includes(t) || c.code.toLowerCase().includes(t)))
+        .filter((c) => (q.get('unassigned') === 'true' ? c.salespersonId === null : !q.get('salespersonId') || c.salespersonId === q.get('salespersonId')))
+        .filter((c) => active === undefined || c.isActive === active)
+        .sort((a, b) => a.businessName.localeCompare(b.businessName))
+      send(res, 200, paged(list.map((c) => customerDto(ctx, c)), url)); return true
+    }
+    const m = idMatch('/api/customers')
+    if ((path === '/api/customers' && method === 'POST') || (m && !m[2] && method === 'PUT')) {
+      const b = await readJson<{ businessName?: string; salespersonId?: string | null; rowVersion?: number }>(req)
+      if (!b.businessName?.trim()) return invalid({ businessName: ['El nombre es obligatorio.'] })
+      const existing = m ? customers.find((c) => c.id === m[1]) : undefined
+      if (existing && b.rowVersion !== undefined && b.rowVersion !== existing.rowVersion) return (problem(res, 409, 'concurrency_conflict', 'Otro usuario modificó este cliente mientras lo editabas. Cerrá el formulario y volvé a abrirlo.'), true)
+      if (b.salespersonId && b.salespersonId !== existing?.salespersonId) {
+        const sp = ctx.users().find((u) => u.id === b.salespersonId)
+        if (!sp || !sp.isActive || sp.role !== 'Salesperson') return (problem(res, 422, 'salesperson_invalid', 'El preventista elegido no existe, está inactivo o no tiene rol Preventista.'), true)
+      }
+      if (existing) { Object.assign(existing, { businessName: b.businessName.trim(), salespersonId: b.salespersonId ?? null, rowVersion: existing.rowVersion + 1 }); send(res, 200, customerDto(ctx, existing)); return true }
+      const c: Customer = { id: randomUUID(), code: `C${String(++customerSeq).padStart(5, '0')}`, businessName: b.businessName.trim(), salespersonId: b.salespersonId ?? null, isActive: true, rowVersion: 1, createdAt: nowIso() }
+      customers.push(c); send(res, 201, customerDto(ctx, c)); return true
+    }
+    const c = m ? customers.find((x) => x.id === m[1]) : undefined
+    if (!c) return (problem(res, 404, 'not_found', 'No se encontró el cliente.'), true)
+    if (!m![2] && method === 'GET') { send(res, 200, customerDto(ctx, c)); return true }
+    if (m![2] === 'activate' || m![2] === 'deactivate') { c.isActive = m![2] === 'activate'; c.rowVersion++; send(res, 204); return true }
+  }
+
+  // ---------- Ingresos ----------
+  if (path.startsWith('/api/goods-receipts')) {
+    if (!backOffice(user)) return forbid()
+    if (path === '/api/goods-receipts' && method === 'GET') {
+      const list = receipts
+        .filter((r) => !q.get('status') || r.status === q.get('status'))
+        .filter((r) => !q.get('supplierId') || r.supplierId === q.get('supplierId'))
+        .filter((r) => terms(q.get('search')).every((t) => (r.supplierInvoiceNumber ?? '').toLowerCase().includes(t) || (suppliers.find((s) => s.id === r.supplierId)?.name ?? '').toLowerCase().includes(t)))
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+        .map((r) => {
+          const d = receiptDto(ctx, r)
+          return { ...d, lineCount: r.lines.length, totalQuantity: r.lines.reduce((a, l) => a + l.quantity, 0), lines: undefined }
+        })
+      send(res, 200, paged(list, url)); return true
+    }
+    const m = idMatch('/api/goods-receipts')
+    const dupInvoice = (r: Pick<Receipt, 'id' | 'supplierId' | 'supplierInvoiceNumber'>) =>
+      !!r.supplierId && !!r.supplierInvoiceNumber && receipts.some((x) => x.id !== r.id && x.status !== 'Discarded' && x.supplierId === r.supplierId && x.supplierInvoiceNumber === r.supplierInvoiceNumber)
+    if ((path === '/api/goods-receipts' && method === 'POST') || (m && !m[2] && method === 'PUT')) {
+      const b = await readJson<{ supplierId?: string | null; supplierInvoiceNumber?: string | null; invoiceDate?: string | null; notes?: string | null; lines?: { productId: string; presentationId?: string | null; quantity: number; unitCost: number }[]; rowVersion?: number }>(req)
+      const existing = m ? receipts.find((r) => r.id === m[1]) : undefined
+      if (m && !existing) return (problem(res, 404, 'not_found', 'No se encontró el ingreso.'), true)
+      if (existing && b.rowVersion !== undefined && b.rowVersion !== existing.rowVersion) return (problem(res, 409, 'concurrency_conflict', 'Otro usuario modificó este ingreso mientras lo tenías abierto. Recargalo para ver los cambios.'), true)
+      if (existing && existing.status !== 'Draft') return (problem(res, 422, 'goods_receipt_not_draft', 'El ingreso ya no es un borrador.'), true)
+      const lines: ReceiptLine[] = []
+      for (const [i, l] of (b.lines ?? []).entries()) {
+        const p = products.find((x) => x.id === l.productId)
+        if (!p) return (problem(res, 422, 'product_not_found', `El renglón ${i + 1} tiene un producto que no existe.`), true)
+        if (!p.isActive) return (problem(res, 422, 'product_inactive', `'${p.name}' está inactivo. Activalo antes de ingresarle mercadería.`), true)
+        if (!Number.isInteger(l.quantity) || l.quantity < 1) return invalid({ [`lines[${i}].quantity`]: ['La cantidad va de 1 a 100.000.'] })
+        lines.push({ id: randomUUID(), productId: p.id, presentationId: l.presentationId ?? p.presentationId, quantity: l.quantity, unitCost: round2(l.unitCost ?? 0) })
+      }
+      const header = { supplierId: b.supplierId ?? null, supplierInvoiceNumber: b.supplierInvoiceNumber?.trim() || null, invoiceDate: b.invoiceDate ?? null, notes: b.notes ?? null }
+      if (dupInvoice({ id: existing?.id ?? '', ...header })) return (problem(res, 409, 'duplicate_supplier_invoice', `La factura ${header.supplierInvoiceNumber} de ese proveedor ya está cargada en otro ingreso.`), true)
+      if (existing) { Object.assign(existing, header, { lines, rowVersion: existing.rowVersion + 1 }); send(res, 200, receiptDto(ctx, existing)); return true }
+      const r: Receipt = { id: randomUUID(), status: 'Draft', ...header, lines, createdAt: nowIso(), createdById: user.id, confirmedAt: null, confirmedById: null, rowVersion: 1 }
+      receipts.push(r); send(res, 201, receiptDto(ctx, r)); return true
+    }
+    const r = m ? receipts.find((x) => x.id === m[1]) : undefined
+    if (!r) return (problem(res, 404, 'not_found', 'No se encontró el ingreso.'), true)
+    if (!m![2] && method === 'GET') { send(res, 200, receiptDto(ctx, r)); return true }
+    if (m![2] === 'confirm' && method === 'POST') {
+      const b = await readJson<{ rowVersion?: number }>(req)
+      if (b.rowVersion !== undefined && b.rowVersion !== r.rowVersion) return (problem(res, 409, 'concurrency_conflict', 'Otro usuario modificó este ingreso mientras lo tenías abierto. Recargalo para ver los cambios.'), true)
+      if (r.status !== 'Draft') return (problem(res, 422, 'goods_receipt_not_draft', 'El ingreso ya no es un borrador.'), true)
+      if (r.lines.length === 0) return (problem(res, 422, 'goods_receipt_empty', 'El ingreso no tiene renglones.'), true)
+      if (dupInvoice(r)) return (problem(res, 409, 'duplicate_supplier_invoice', `La factura ${r.supplierInvoiceNumber} de ese proveedor ya está cargada en otro ingreso.`), true)
+      const supplierName = suppliers.find((s) => s.id === r.supplierId)?.name
+      const reason = ['Ingreso', supplierName, r.supplierInvoiceNumber && `fact. ${r.supplierInvoiceNumber}`].filter(Boolean).join(' ')
+      const perProduct = new Map<string, number>()
+      for (const l of r.lines) perProduct.set(l.productId, (perProduct.get(l.productId) ?? 0) + l.quantity * products.find((p) => p.id === l.productId)!.unitsPerBulk)
+      for (const [productId, units] of perProduct) addMovement(productId, 'GoodsReceipt', units, reason, 'GoodsReceipt', r.id, user.id)
+      Object.assign(r, { status: 'Confirmed', confirmedAt: nowIso(), confirmedById: user.id, rowVersion: r.rowVersion + 1 })
+      send(res, 200, receiptDto(ctx, r)); return true
+    }
+    if (m![2] === 'discard' && method === 'POST') {
+      if (r.status !== 'Draft') return (problem(res, 422, 'goods_receipt_not_draft', 'El ingreso ya no es un borrador.'), true)
+      r.status = 'Discarded'; r.rowVersion++; send(res, 204); return true
+    }
+  }
+
+  // ---------- Preventa ----------
+  if (path.startsWith('/api/sales/')) {
+    if (!sales(user)) return forbid()
+    if (path === '/api/sales/catalog') {
+      const search = q.get('search')
+      const exact = (search ?? '').trim().toUpperCase()
+      const list = products
+        .filter((p) => p.isActive && matchesProduct(p, search) && (!q.get('categoryId') || p.categoryId === q.get('categoryId')))
+        .sort((a, b) => Number(b.code === exact || b.barcode === exact) - Number(a.code === exact || a.barcode === exact) || a.name.localeCompare(b.name))
+        .slice(0, Math.min(Number(q.get('limit') ?? 30) || 30, 100))
+        .map((p) => { const d = productDto(p); return { id: d.id, code: d.code, name: d.name, brand: d.brand, categoryName: d.categoryName, presentationId: d.presentationId, presentationName: d.presentationName, unitsPerBulk: d.unitsPerBulk, price: d.price, barcode: d.barcode, stock: d.stock } })
+      send(res, 200, list); return true
+    }
+    if (path === '/api/sales/customers') {
+      const list = customers
+        .filter((c) => c.isActive && (user.role === 'Admin' || c.salespersonId === user.id))
+        .filter((c) => terms(q.get('search')).every((t) => c.businessName.toLowerCase().includes(t) || c.code.toLowerCase().includes(t)))
+        .sort((a, b) => a.businessName.localeCompare(b.businessName))
+      send(res, 200, list.map((c) => customerDto(ctx, c))); return true
+    }
+  }
+
+  return false
+}

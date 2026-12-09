@@ -1,0 +1,73 @@
+# =========================================================
+#  Chiple Frontend — .gitignore (React 19 / Vite / Vercel)
+# =========================================================
+
+# ---------- 🔐 Variables de entorno (NUNCA al repo) ----------
+.env
+.env.*
+!.env.example
+*.local
+*.pem
+*.key
+
+# ---------- Dependencias ----------
+node_modules/
+.pnpm-store/
+.yarn/*
+!.yarn/patches
+!.yarn/plugins
+!.yarn/releases
+!.yarn/versions
+.pnp.*
+
+# ---------- Build ----------
+dist/
+dist-ssr/
+build/
+dev-dist/
+*.tsbuildinfo
+.vite/
+vite.config.*.timestamp-*
+
+# ---------- Tests / cobertura ----------
+coverage/
+.vitest/
+test-results/
+playwright-report/
+blob-report/
+playwright/.cache/
+
+# ---------- Deploy ----------
+.vercel/
+.netlify/
+
+# ---------- Logs ----------
+logs/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+# ---------- Cache de herramientas ----------
+.eslintcache
+.oxlintcache
+.stylelintcache
+.cache/
+.temp/
+.tmp/
+
+# ---------- Editor ----------
+.idea/
+.vs/
+*.suo
+*.sw?
+.vscode/*
+!.vscode/settings.json
+!.vscode/extensions.json
+
+# ---------- SO ----------
+.DS_Store
+Thumbs.db
+Desktop.ini
