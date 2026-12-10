@@ -170,3 +170,10 @@ describe('login / logout', () => {
     expect(tokenStore.getAccessToken()).toBeNull()
   })
 })
+
+describe('respuestas que no son JSON', () => {
+  it('/health de ASP.NET ("Healthy" en texto plano) no se toma como error', async () => {
+    server.use(http.get('*/health', () => new HttpResponse('Healthy', { headers: { 'Content-Type': 'text/plain' } })))
+    await expect(apiRequest<string>('/health', { auth: false })).resolves.toBe('Healthy')
+  })
+})

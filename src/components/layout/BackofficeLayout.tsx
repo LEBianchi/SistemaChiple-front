@@ -1,6 +1,7 @@
 import { Suspense, useState } from 'react'
 import {
   BoxesIcon,
+  ClipboardCheckIcon,
   ClipboardListIcon,
   ContainerIcon,
   LayoutDashboardIcon,
@@ -39,7 +40,8 @@ const NAV_ITEMS: NavItem[] = [
   { to: '/admin', label: 'Inicio', icon: LayoutDashboardIcon, end: true },
   { to: '/admin/productos', label: 'Productos y precios', icon: PackageIcon },
   { to: '/admin/pedidos', label: 'Pedidos y remitos', icon: ClipboardListIcon },
-  { to: '/admin/stock', label: 'Stock', icon: BoxesIcon },
+  { to: '/admin/stock', label: 'Stock', icon: BoxesIcon, end: true },
+  { to: '/admin/stock/cortes', label: 'Cortes de stock', icon: ClipboardCheckIcon },
   { to: '/admin/ingresos', label: 'Ingresos de mercadería', icon: TruckIcon },
   { to: '/admin/clientes', label: 'Clientes', icon: StoreIcon },
   { to: '/admin/categorias', label: 'Categorías', icon: TagsIcon },

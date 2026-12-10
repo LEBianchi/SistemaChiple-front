@@ -25,5 +25,11 @@ export function authResponse(suffix: string, user: UserDto = testUser): AuthResp
 export const problem = (status: number, code: string, detail = code) =>
   HttpResponse.json({ status, code, detail, title: detail }, { status, headers: { 'Content-Type': 'application/problem+json' } })
 
-export const server = setupServer()
+/** Encabezado del remito por defecto en los tests. */
+export const testBusiness = {
+  name: 'Distribuidora Test', legalName: null, taxId: '30-71234567-8', taxCondition: null, address: 'Calle 123',
+  phone: null, email: null, logoUrl: null, footer: 'Gracias por su compra.',
+}
+
+export const server = setupServer(http.get('/api/settings/business', () => HttpResponse.json(testBusiness)))
 export { http, HttpResponse }

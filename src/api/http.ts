@@ -59,7 +59,10 @@ async function send<T>(path: string, options: RequestOptions): Promise<T> {
   if (!response.ok) throw new ApiError(response.status, await readProblem(response))
   if (response.status === 204) return undefined as T
   const text = await response.text()
-  return (text ? JSON.parse(text) : undefined) as T
+  if (!text) return undefined as T
+  // Algunas respuestas no son JSON (ej. /health de ASP.NET devuelve "Healthy" en texto plano).
+  const isJson = response.headers.get('Content-Type')?.includes('json') ?? true
+  return (isJson ? JSON.parse(text) : text) as T
 }
 
 // ----------------------------------------------------------------------------------------------

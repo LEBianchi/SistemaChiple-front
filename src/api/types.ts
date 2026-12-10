@@ -518,3 +518,22 @@ export interface AdjustStockRequest {
   reason: AdjustmentReason
   detail: string | null
 }
+
+// ------------------------------------------------------------------------------------------------
+// Fase 6: impresión y PDF del remito
+// ------------------------------------------------------------------------------------------------
+
+/** Encabezado del remito (sección "Business" de la configuración de la API). */
+export interface BusinessInfoDto {
+  name: string
+  legalName: string | null
+  taxId: string | null
+  taxCondition: string | null
+  address: string | null
+  phone: string | null
+  email: string | null
+  logoUrl: string | null
+  footer: string | null
+}
+
+export type PrintFormat = 'a4' | 'ticket'

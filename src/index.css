@@ -124,3 +124,24 @@
     padding-bottom: env(safe-area-inset-bottom);
   }
 }
+
+/* ---------- Impresión del remito (Fase 6) ----------
+   En pantalla el remito imprimible está oculto; al imprimir es lo único que se ve. */
+#chiple-print {
+  display: none;
+}
+
+@media print {
+  body > *:not(#chiple-print) {
+    display: none !important;
+  }
+  #chiple-print {
+    display: block !important;
+  }
+  html,
+  body {
+    background: #fff !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+}

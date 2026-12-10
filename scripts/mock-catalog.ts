@@ -223,6 +223,16 @@ export async function handleCatalog(ctx: MockContext, req: IncomingMessage, res:
     if (m && (m[2] === 'activate' || m[2] === 'deactivate')) { const s = suppliers.find((x) => x.id === m[1]); if (s) s.isActive = m[2] === 'activate'; send(res, 204); return true }
   }
 
+  // ---------- Configuración (Fase 6) ----------
+  if (path === '/api/settings/business' && method === 'GET') {
+    send(res, 200, {
+      name: 'Distribuidora Chiple', legalName: 'Chiple Distribuciones S.R.L.', taxId: '30-71234567-8', taxCondition: 'Responsable Inscripto',
+      address: 'San Martín 1234, Monteros, Tucumán', phone: '381 555-1234', email: 'ventas@chiple.com.ar', logoUrl: '/pwa-192x192.png',
+      footer: 'Gracias por su compra. Revise la mercadería al recibirla.',
+    })
+    return true
+  }
+
   // ---------- Cortes de stock y ajustes (Fase 5) ----------
   if (path === '/api/stock/adjustments' && method === 'POST') {
     if (user.role !== 'Admin') return forbid()

@@ -23,7 +23,7 @@ const MODULES: ModuleCard[] = [
   { title: 'Stock', description: 'Semáforo de stock y kardex por producto.', icon: BoxesIcon, to: '/admin/stock' },
   { title: 'Clientes', description: 'Kioscos y cartera de cada preventista.', icon: StoreIcon, to: '/admin/clientes' },
   { title: 'Usuarios', description: 'Altas, roles, blanqueo de contraseñas y bajas.', icon: UsersIcon, to: '/admin/usuarios', adminOnly: true },
-  { title: 'Corte de stock', description: 'Arqueo teórico vs. físico con ajustes auditados.', icon: ClipboardCheckIcon, comingIn: 'Fase 5' },
+  { title: 'Corte de stock', description: 'Contá el depósito (todo o una parte) y ajustá las diferencias.', icon: ClipboardCheckIcon, to: '/admin/stock/cortes' },
   { title: 'Ingreso por foto de factura', description: 'Sacale una foto a la factura del proveedor y se arma el ingreso.', icon: CameraIcon, comingIn: 'Fase 7' },
 ]
 

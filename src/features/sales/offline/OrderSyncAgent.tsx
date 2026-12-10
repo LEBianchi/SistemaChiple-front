@@ -3,6 +3,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from 'react-router'
 import { toast } from 'sonner'
 import { useAuth } from '@/auth/auth-context'
+import { cacheOrder } from './offline-cache'
 import { onOrderSynced, syncPendingOrders, useOrderQueue } from './order-queue'
 
 const RETRY_EVERY_MS = 30_000
@@ -25,6 +26,7 @@ export function OrderSyncAgent({ reviewPath }: { reviewPath: string }) {
   useEffect(
     () =>
       onOrderSynced(({ order, background }) => {
+        void cacheOrder(order) // el remito queda en el celular para reimprimir sin señal
         void queryClient.invalidateQueries({ queryKey: ['orders'] })
         void queryClient.invalidateQueries({ queryKey: ['sales'] })
         void queryClient.invalidateQueries({ queryKey: ['products'] })

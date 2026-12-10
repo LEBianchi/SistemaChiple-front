@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react'
-import { ArrowLeftIcon, BanIcon, PrinterIcon, WifiOffIcon } from 'lucide-react'
+import { ArrowLeftIcon, BanIcon, WifiOffIcon } from 'lucide-react'
 import { Link, useParams } from 'react-router'
 import { toast } from 'sonner'
 import { getErrorMessage, isApiError } from '@/api/errors'
@@ -23,6 +23,7 @@ import { Textarea } from '@/components/ui/textarea'
 import { formatDateTime, formatMoney } from '@/lib/utils'
 import { useCancelOrder, useOrder } from './api'
 import { DeliveryNoteView } from './DeliveryNoteView'
+import { DeliveryNoteActions } from './print/DeliveryNoteActions'
 
 export function OrderDetailPage() {
   const { id = '' } = useParams()
@@ -52,14 +53,13 @@ export function OrderDetailPage() {
               <Badge variant={order.data.status === 'Cancelled' ? 'destructive' : 'success'}>{ORDER_STATUS_LABELS[order.data.status]}</Badge>
             </div>
             <div className="flex gap-2">
-              <Button variant="outline" disabled title="Llega en la Fase 6">
-                <PrinterIcon /> Imprimir / PDF (Fase 6)
-              </Button>
               {hasRole('Admin') && order.data.status === 'Confirmed' && (
                 <CancelOrderButton id={order.data.id} number={order.data.deliveryNote?.number} total={order.data.total} />
               )}
             </div>
           </div>
+
+          <DeliveryNoteActions order={order.data} variant="desktop" />
 
           <Card className="grid gap-3 p-4 text-sm sm:grid-cols-3">
             <Info label="Origen">

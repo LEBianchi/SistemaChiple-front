@@ -1,16 +1,18 @@
-import { ArrowLeftIcon, PrinterIcon } from 'lucide-react'
+import { ArrowLeftIcon, WifiOffIcon } from 'lucide-react'
 import { Link, useParams } from 'react-router'
 import { isApiError } from '@/api/errors'
 import { ErrorCard, LoadingCard } from '@/components/layout/PageStates'
 import { Button } from '@/components/ui/button'
 import { DeliveryNoteView } from '@/features/orders/DeliveryNoteView'
-import { useMyOrder } from '@/features/orders/api'
+import { DeliveryNoteActions } from '@/features/orders/print/DeliveryNoteActions'
+import { formatDateTime } from '@/lib/utils'
+import { useCachedOrder } from './offline/offline-cache'
 import { ORDER_PATHS } from './order-paths'
 
-/** Remito de un pedido propio, en el celular. */
+/** Remito de un pedido propio, en el celular: imprimir en la impresora WiFi o mandarlo por WhatsApp. */
 export function SalesOrderDetailPage() {
   const { id = '' } = useParams()
-  const order = useMyOrder(id)
+  const order = useCachedOrder(id)
 
   return (
     <div className="grid gap-4">
@@ -27,17 +29,20 @@ export function SalesOrderDetailPage() {
             isApiError(order.error) && order.error.status === 404
               ? 'No encontramos ese pedido.'
               : isApiError(order.error) && order.error.isNetworkError
-                ? 'Sin señal: el remito se ve cuando vuelva.'
+                ? 'Sin señal y este remito no está guardado en el celular. Se ve cuando vuelva la señal.'
                 : 'No se pudo cargar el pedido.'
           }
           onRetry={() => void order.refetch()}
         />
       ) : (
         <>
-          <DeliveryNoteView order={order.data} compact />
-          <Button variant="outline" size="lg" disabled title="Llega en la Fase 6">
-            <PrinterIcon /> Imprimir / WhatsApp (Fase 6)
-          </Button>
+          {order.data.fromCache && (
+            <p className="flex items-center gap-2 text-sm text-muted-foreground">
+              <WifiOffIcon className="size-4" /> Sin señal: remito guardado el {formatDateTime(order.data.savedAt)}.
+            </p>
+          )}
+          <DeliveryNoteActions order={order.data.data} variant="mobile" />
+          <DeliveryNoteView order={order.data.data} compact />
         </>
       )}
     </div>

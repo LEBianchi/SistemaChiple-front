@@ -7,7 +7,6 @@ export const orderKeys = {
   list: (filters: OrderListFilters) => ['orders', 'list', filters] as const,
   detail: (id: string) => ['orders', 'detail', id] as const,
   mine: (page: number) => ['sales', 'orders', 'list', page] as const,
-  myDetail: (id: string) => ['sales', 'orders', 'detail', id] as const,
 }
 
 // ---------------- Back-office ----------------
@@ -55,12 +54,5 @@ export function useMyOrders(page: number) {
     queryFn: ({ signal }) =>
       apiRequest<PagedResult<OrderListItemDto>>('/api/sales/orders', { query: { page, pageSize: 20 }, signal }),
     placeholderData: keepPreviousData,
-  })
-}
-
-export function useMyOrder(id: string) {
-  return useQuery({
-    queryKey: orderKeys.myDetail(id),
-    queryFn: ({ signal }) => apiRequest<OrderDto>(`/api/sales/orders/${id}`, { signal }),
   })
 }

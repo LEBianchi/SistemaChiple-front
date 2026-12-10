@@ -2,7 +2,7 @@ import { useQuery } from '@tanstack/react-query'
 import { clear, createStore, del, get, set } from 'idb-keyval'
 import { isApiError } from '@/api/errors'
 import { apiRequest } from '@/api/http'
-import type { CategoryDto, CustomerDto, SalesCatalogItemDto, SalesCatalogSnapshotDto } from '@/api/types'
+import type { BusinessInfoDto, CategoryDto, CustomerDto, OrderDto, SalesCatalogItemDto, SalesCatalogSnapshotDto } from '@/api/types'
 
 /**
  * Caché OFFLINE del preventista (IndexedDB). Patrón "red primero, caché si no hay señal":
@@ -40,6 +40,8 @@ export async function fetchWithOfflineFallback<T>(key: string, fetcher: () => Pr
 }
 
 export const offlineKeys = {
+  business: ['settings', 'business'] as const,
+  order: (id: string) => ['sales', 'orders', 'detail', id] as const,
   catalog: ['sales', 'offline', 'catalog'] as const,
   customers: (userId: string) => ['sales', 'offline', 'customers', userId] as const,
   categories: ['sales', 'offline', 'categories'] as const,
@@ -79,6 +81,39 @@ export function useOfflineCategories() {
     staleTime: 10 * 60_000,
   })
 }
+
+/** Datos de la distribuidora para el encabezado del remito (se guardan para imprimir sin señal). */
+export const DEFAULT_BUSINESS: BusinessInfoDto = {
+  name: 'Distribuidora', legalName: null, taxId: null, taxCondition: null, address: null,
+  phone: null, email: null, logoUrl: null, footer: null,
+}
+
+export function useBusinessInfo() {
+  return useQuery({
+    ...offlineQueryDefaults,
+    queryKey: offlineKeys.business,
+    queryFn: ({ signal }) =>
+      fetchWithOfflineFallback('business', () => apiRequest<BusinessInfoDto>('/api/settings/business', { signal })),
+    staleTime: 30 * 60_000,
+    select: (cached) => cached.data,
+  })
+}
+
+/**
+ * Remito de un pedido propio. Queda guardado en el celular: se puede reimprimir o mandar por WhatsApp
+ * en el kiosco aunque no haya señal.
+ */
+export function useCachedOrder(id: string) {
+  return useQuery({
+    ...offlineQueryDefaults,
+    queryKey: offlineKeys.order(id),
+    queryFn: ({ signal }) => fetchWithOfflineFallback(`order:${id}`, () => apiRequest<OrderDto>(`/api/sales/orders/${id}`, { signal })),
+    staleTime: 30_000,
+  })
+}
+
+/** Guarda el remito recién confirmado (lo llama la sincronización de la cola). */
+export const cacheOrder = (order: OrderDto) => set(`order:${order.id}`, { data: order, savedAt: new Date().toISOString() }, cacheDb)
 
 // ------------------------------------------------------------------------------------------------
 // Búsqueda local (mismo criterio que la API, pero sin señal y sin esperar)
