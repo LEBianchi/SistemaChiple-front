@@ -1,23 +1,26 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { PackageSearchIcon, SearchXIcon, XIcon } from 'lucide-react'
 import { ErrorCard } from '@/components/layout/PageStates'
 import { Skeleton } from '@/components/ui/skeleton'
 import { StockBadge } from '@/components/ui/stock-badge'
-import { useCategories } from '@/features/catalog/api'
-import { useDebouncedValue } from '@/lib/use-debounced-value'
-import { cn, formatMoney } from '@/lib/utils'
-import { useSalesCatalog } from './api'
+import { cn, formatDateTime, formatMoney } from '@/lib/utils'
+import { filterCatalog, useOfflineCatalog, useOfflineCategories } from './offline/offline-cache'
 
 /**
- * Búsqueda instantánea para el preventista: una mano, resultados grandes, precio y semáforo de stock.
- * Busca por palabras ("alf choc"), código interno o código de barras.
+ * Consulta de precios y stock para el preventista: una mano, resultados grandes, precio y semáforo.
+ * Busca por palabras ("alf choc"), código interno o código de barras. Funciona SIN SEÑAL con el
+ * catálogo guardado en el celular (se avisa de qué hora es la copia).
  */
 export function CatalogSearch() {
   const [text, setText] = useState('')
   const [categoryId, setCategoryId] = useState<string | undefined>()
-  const search = useDebouncedValue(text.trim(), 250)
-  const catalog = useSalesCatalog(search, categoryId)
-  const categories = useCategories(true)
+  const catalog = useOfflineCatalog()
+  const categories = useOfflineCategories()
+  const results = useMemo(
+    () => filterCatalog(catalog.data?.data.items ?? [], text, categoryId, 40),
+    [catalog.data, text, categoryId],
+  )
+  const search = text.trim()
 
   return (
     <section className="grid gap-3" aria-label="Productos">
@@ -40,9 +43,9 @@ export function CatalogSearch() {
         )}
       </div>
 
-      {categories.data && categories.data.length > 0 && (
+      {categories.data && categories.data.data.length > 0 && (
         <div className="-mx-4 flex gap-2 overflow-x-auto px-4 pb-1" role="group" aria-label="Filtrar por categoría">
-          {[{ id: undefined, name: 'Todo' }, ...categories.data].map((c) => (
+          {[{ id: undefined, name: 'Todo' }, ...categories.data.data].map((c) => (
             <button
               key={c.id ?? 'all'}
               type="button"
@@ -59,6 +62,10 @@ export function CatalogSearch() {
         </div>
       )}
 
+      {catalog.data?.fromCache && (
+        <p className="text-xs text-muted-foreground">Sin señal: precios y stock al {formatDateTime(catalog.data.savedAt)}.</p>
+      )}
+
       {catalog.isPending ? (
         <div className="grid gap-2">
           {Array.from({ length: 4 }, (_, i) => (
@@ -66,15 +73,15 @@ export function CatalogSearch() {
           ))}
         </div>
       ) : catalog.isError ? (
-        <ErrorCard message="No se pudo buscar. Revisá la señal." onRetry={() => void catalog.refetch()} />
-      ) : catalog.data.length === 0 ? (
+        <ErrorCard message="No se pudo cargar el catálogo. Revisá la señal." onRetry={() => void catalog.refetch()} />
+      ) : results.length === 0 ? (
         <div className="flex flex-col items-center gap-2 rounded-xl border border-dashed p-8 text-center text-muted-foreground">
           <SearchXIcon className="size-8" />
           {search ? `No encontramos "${search}".` : 'Todavía no hay productos cargados.'}
         </div>
       ) : (
-        <ul className={cn('grid gap-2', catalog.isPlaceholderData && 'opacity-60')}>
-          {catalog.data.map((p) => (
+        <ul className={cn('grid gap-2', catalog.isFetching && !catalog.data && 'opacity-60')}>
+          {results.map((p) => (
             <li key={p.id} className="flex items-center gap-3 rounded-xl border bg-card p-3 shadow-xs">
               <div className="min-w-0 flex-1">
                 <p className="leading-tight font-semibold">{p.name}</p>

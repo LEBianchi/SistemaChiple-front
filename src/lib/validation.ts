@@ -30,10 +30,15 @@ export function isValidGs1(value: string): boolean {
 
 export const normalizeBarcode = (value: string) => value.replace(/[\s-]/g, '')
 
-/** Número desde un input (acepta coma decimal: "18.500,50" o "18500,5"). NaN si no es número. */
+/**
+ * Número desde un input, en formato argentino: "18.500,50", "18500,5", "18.500" (= 18500) o "18500.5".
+ * Sin coma, los puntos que separan grupos de 3 dígitos son de miles ("12.500" = doce mil quinientos).
+ * NaN si no es número.
+ */
 export function parseDecimal(value: string): number {
   const trimmed = value.trim()
   if (!trimmed) return NaN
-  const normalized = trimmed.includes(',') ? trimmed.replace(/\./g, '').replace(',', '.') : trimmed
-  return Number(normalized)
+  if (trimmed.includes(',')) return Number(trimmed.replace(/\./g, '').replace(',', '.'))
+  if (/^-?\d{1,3}(\.\d{3})+$/.test(trimmed)) return Number(trimmed.replace(/\./g, ''))
+  return Number(trimmed)
 }

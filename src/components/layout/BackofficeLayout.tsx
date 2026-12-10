@@ -1,6 +1,7 @@
 import { Suspense, useState } from 'react'
 import {
   BoxesIcon,
+  ClipboardListIcon,
   ContainerIcon,
   LayoutDashboardIcon,
   MenuIcon,
@@ -18,6 +19,7 @@ import type { UserRole } from '@/api/types'
 import { useAuth } from '@/auth/auth-context'
 import { Button } from '@/components/ui/button'
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from '@/components/ui/sheet'
+import { OrderSyncAgent } from '@/features/sales/offline/OrderSyncAgent'
 import { cn } from '@/lib/utils'
 import { AppLogo } from './AppLogo'
 import { OfflineBanner } from './OfflineBanner'
@@ -36,6 +38,7 @@ interface NavItem {
 const NAV_ITEMS: NavItem[] = [
   { to: '/admin', label: 'Inicio', icon: LayoutDashboardIcon, end: true },
   { to: '/admin/productos', label: 'Productos y precios', icon: PackageIcon },
+  { to: '/admin/pedidos', label: 'Pedidos y remitos', icon: ClipboardListIcon },
   { to: '/admin/stock', label: 'Stock', icon: BoxesIcon },
   { to: '/admin/ingresos', label: 'Ingresos de mercadería', icon: TruckIcon },
   { to: '/admin/clientes', label: 'Clientes', icon: StoreIcon },
@@ -92,6 +95,8 @@ export function BackofficeLayout() {
 
   return (
     <div className="flex min-h-dvh">
+      {/* Pedidos que el Admin tomó desde la PC y quedaron sin enviar (corte de red) */}
+      <OrderSyncAgent reviewPath="/admin/pedidos" />
       <aside className="sticky top-0 hidden h-dvh w-64 shrink-0 flex-col bg-sidebar text-sidebar-foreground lg:flex">
         <div className="flex h-16 items-center border-b border-sidebar-border px-5">
           <AppLogo textClassName="text-white" />

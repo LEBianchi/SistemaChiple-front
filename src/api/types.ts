@@ -145,6 +145,7 @@ export interface SalesCatalogItemDto {
   code: string
   name: string
   brand: string | null
+  categoryId: string | null
   categoryName: string | null
   presentationId: string
   presentationName: string
@@ -152,6 +153,12 @@ export interface SalesCatalogItemDto {
   price: number
   barcode: string | null
   stock: StockLevel
+}
+
+/** Catálogo completo para la caché offline del celular. generatedAt = hora del servidor. */
+export interface SalesCatalogSnapshotDto {
+  generatedAt: string
+  items: SalesCatalogItemDto[]
 }
 
 export interface StockSummaryDto {
@@ -296,4 +303,150 @@ export interface SaveGoodsReceiptRequest {
   notes: string | null
   lines: { productId: string; presentationId: string | null; quantity: number; unitCost: number }[]
   rowVersion?: number
+}
+
+// ------------------------------------------------------------------------------------------------
+// Fase 4: pedidos y remitos
+// ------------------------------------------------------------------------------------------------
+
+export const PAYMENT_CONDITIONS = ['Cash', 'BankTransfer', 'CurrentAccount'] as const
+export type PaymentCondition = (typeof PAYMENT_CONDITIONS)[number]
+
+export const PAYMENT_CONDITION_LABELS: Record<PaymentCondition, string> = {
+  Cash: 'Contado',
+  BankTransfer: 'Transferencia',
+  CurrentAccount: 'Cuenta corriente',
+}
+
+export const ORDER_STATUSES = ['Confirmed', 'Cancelled'] as const
+export type OrderStatus = 'Pending' | (typeof ORDER_STATUSES)[number]
+
+export const ORDER_STATUS_LABELS: Record<OrderStatus, string> = {
+  Pending: 'Pendiente',
+  Confirmed: 'Confirmado',
+  Cancelled: 'Anulado',
+}
+
+export type OrderSource = 'Online' | 'OfflineSync'
+
+export interface OrderLineDto {
+  id: string
+  productId: string
+  presentationId: string
+  productCode: string
+  productName: string
+  presentationName: string
+  unitsPerPresentation: number
+  quantity: number
+  unitPrice: number
+  subtotal: number
+}
+
+/** Remito valorizado (comprobante interno NO fiscal). Datos del cliente = snapshot de la emisión. */
+export interface DeliveryNoteDto {
+  id: string
+  /** "R 0001-00000042" */
+  number: string
+  pointOfSale: number
+  sequenceNumber: number
+  issuedAt: string
+  customerCode: string
+  customerName: string
+  customerTaxId: string | null
+  customerAddress: string | null
+  salespersonName: string
+  paymentCondition: PaymentCondition
+  total: number
+  isVoided: boolean
+  voidedAt: string | null
+  voidReason: string | null
+}
+
+export interface OrderDto {
+  id: string
+  status: OrderStatus
+  source: OrderSource
+  customerId: string
+  customerCode: string
+  customerName: string
+  salespersonId: string
+  salespersonName: string
+  paymentCondition: PaymentCondition
+  /** Hora del celular al armarlo. */
+  orderedAt: string
+  /** Hora del servidor al confirmarlo. */
+  confirmedAt: string | null
+  cancelledAt: string | null
+  cancelledByName: string | null
+  cancellationReason: string | null
+  notes: string | null
+  totalQuantity: number
+  total: number
+  deliveryNote: DeliveryNoteDto | null
+  lines: OrderLineDto[]
+}
+
+export interface OrderListItemDto {
+  id: string
+  status: OrderStatus
+  source: OrderSource
+  orderedAt: string
+  confirmedAt: string | null
+  customerId: string
+  customerCode: string
+  customerName: string
+  salespersonId: string
+  salespersonName: string
+  paymentCondition: PaymentCondition
+  lineCount: number
+  totalQuantity: number
+  total: number
+  deliveryNoteNumber: string | null
+}
+
+export interface OrderListFilters {
+  /** yyyy-mm-dd (día de Argentina, inclusive) */
+  from?: string
+  to?: string
+  salespersonId?: string
+  customerId?: string
+  status?: OrderStatus
+  search?: string
+  page?: number
+  pageSize?: number
+}
+
+export interface PlaceOrderLineRequest {
+  productId: string
+  presentationId: string
+  quantity: number
+  /** Precio que vio el preventista: si el servidor tiene otro, vuelve como conflicto. */
+  expectedUnitPrice: number
+}
+
+export interface PlaceOrderRequest {
+  /** Lo genera el celular (UUID v7): reenviar el mismo pedido no lo duplica. */
+  id: string
+  customerId: string
+  paymentCondition: PaymentCondition | null
+  orderedAt: string
+  notes: string | null
+  takenOffline: boolean
+  lines: PlaceOrderLineRequest[]
+}
+
+export type OrderConflictReason = 'product_unavailable' | 'price_changed' | 'insufficient_stock'
+
+/** Un renglón que cambió desde que se armó el pedido (409 "order_conflict", extensión "issues"). */
+export interface OrderConflictIssue {
+  lineIndex: number
+  productId: string
+  presentationId: string
+  productName: string
+  reason: OrderConflictReason
+  expectedUnitPrice: number | null
+  currentUnitPrice: number | null
+  requestedQuantity: number
+  /** En la presentación del renglón (bultos). */
+  availableQuantity: number | null
 }

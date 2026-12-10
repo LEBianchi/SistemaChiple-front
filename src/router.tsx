@@ -27,6 +27,12 @@ const ReceiptsPage = page(() => import('@/features/receipts/ReceiptsPage'), 'Rec
 const ReceiptEditorPage = page(() => import('@/features/receipts/ReceiptEditorPage'), 'ReceiptEditorPage')
 const CustomersPage = page(() => import('@/features/customers/CustomersPage'), 'CustomersPage')
 const SalesCustomersPage = page(() => import('@/features/sales/SalesCustomersPage'), 'SalesCustomersPage')
+const OrderCartPage = page(() => import('@/features/sales/OrderCartPage'), 'OrderCartPage')
+const DesktopOrderCartPage = page(() => import('@/features/sales/OrderCartPage'), 'DesktopOrderCartPage')
+const MyOrdersPage = page(() => import('@/features/sales/MyOrdersPage'), 'MyOrdersPage')
+const SalesOrderDetailPage = page(() => import('@/features/sales/SalesOrderDetailPage'), 'SalesOrderDetailPage')
+const OrdersPage = page(() => import('@/features/orders/OrdersPage'), 'OrdersPage')
+const OrderDetailPage = page(() => import('@/features/orders/OrderDetailPage'), 'OrderDetailPage')
 
 const withSuspense = (node: ReactNode) => <Suspense fallback={<SplashScreen />}>{node}</Suspense>
 
@@ -57,6 +63,10 @@ export const routes: RouteObject[] = [
           { path: 'ingresos/nuevo', element: <ReceiptEditorPage /> },
           { path: 'ingresos/:id', element: <ReceiptEditorPage /> },
           { path: 'clientes', element: <CustomersPage /> },
+          { path: 'pedidos', element: <OrdersPage /> },
+          { path: 'pedidos/nuevo', element: <RequireAuth roles={['Admin']}><DesktopOrderCartPage /></RequireAuth> },
+          { path: 'pedidos/revisar/:id', element: <RequireAuth roles={['Admin']}><DesktopOrderCartPage /></RequireAuth> },
+          { path: 'pedidos/:id', element: <OrderDetailPage /> },
           { path: 'usuarios', element: <RequireAuth roles={['Admin']}><UsersPage /></RequireAuth> },
           { path: 'cuenta', element: <AccountPage /> },
         ],
@@ -72,6 +82,10 @@ export const routes: RouteObject[] = [
         element: withSuspense(<MobileLayout />),
         children: [
           { index: true, element: <SalesHome /> },
+          { path: 'pedido', element: <OrderCartPage /> },
+          { path: 'pedido/:id', element: <OrderCartPage /> },
+          { path: 'pedidos', element: <MyOrdersPage /> },
+          { path: 'pedidos/:id', element: <SalesOrderDetailPage /> },
           { path: 'clientes', element: <SalesCustomersPage /> },
           { path: 'cuenta', element: <AccountPage /> },
         ],

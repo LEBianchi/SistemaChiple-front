@@ -1,19 +1,21 @@
-import { useState } from 'react'
-import { SearchIcon, StoreIcon } from 'lucide-react'
+import { useMemo, useState } from 'react'
+import { SearchIcon, ShoppingCartIcon, StoreIcon } from 'lucide-react'
+import { Link } from 'react-router'
 import { useAuth } from '@/auth/auth-context'
 import { ErrorCard } from '@/components/layout/PageStates'
+import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
-import { useDebouncedValue } from '@/lib/use-debounced-value'
-import { cn } from '@/lib/utils'
-import { useMyCustomers } from './api'
+import { formatDateTime } from '@/lib/utils'
+import { filterCustomers, useOfflineCustomers } from './offline/offline-cache'
 
-/** Cartera del preventista (el Admin ve todas, con el preventista de cada uno). */
+/** Cartera del preventista (el Admin ve todas, con el preventista de cada uno). Funciona sin señal. */
 export function SalesCustomersPage() {
-  const { hasRole } = useAuth()
+  const { user, hasRole } = useAuth()
   const isAdmin = hasRole('Admin')
   const [text, setText] = useState('')
-  const search = useDebouncedValue(text.trim(), 250)
-  const customers = useMyCustomers(search)
+  const customers = useOfflineCustomers(user?.id)
+  const list = useMemo(() => filterCustomers(customers.data?.data ?? [], text), [customers.data, text])
+  const search = text.trim()
 
   return (
     <div className="grid gap-4">
@@ -21,8 +23,9 @@ export function SalesCustomersPage() {
         <h1 className="text-2xl font-bold">{isAdmin ? 'Clientes (todas las carteras)' : 'Mis clientes'}</h1>
         {customers.data && (
           <p className="text-sm text-muted-foreground">
-            {customers.data.length} {customers.data.length === 1 ? 'cliente' : 'clientes'}
+            {list.length} {list.length === 1 ? 'cliente' : 'clientes'}
             {search && ` para "${search}"`}
+            {customers.data.fromCache && ` · guardados el ${formatDateTime(customers.data.savedAt)}`}
           </p>
         )}
       </div>
@@ -48,14 +51,14 @@ export function SalesCustomersPage() {
         </div>
       ) : customers.isError ? (
         <ErrorCard message="No se pudieron cargar tus clientes. Revisá la señal." onRetry={() => void customers.refetch()} />
-      ) : customers.data.length === 0 ? (
+      ) : list.length === 0 ? (
         <div className="flex flex-col items-center gap-2 rounded-xl border border-dashed p-8 text-center text-muted-foreground">
           <StoreIcon className="size-8" />
           {search ? `No hay clientes con "${search}".` : 'Todavía no tenés clientes asignados. Pedíselos a la oficina.'}
         </div>
       ) : (
-        <ul className={cn('grid gap-2', customers.isPlaceholderData && 'opacity-60')}>
-          {customers.data.map((c) => (
+        <ul className="grid gap-2">
+          {list.map((c) => (
             <li key={c.id} className="flex min-h-16 items-center gap-3 rounded-xl border bg-card px-4 py-3 shadow-xs">
               <span className="flex size-10 shrink-0 items-center justify-center rounded-full bg-accent text-accent-foreground">
                 <StoreIcon className="size-5" />
@@ -67,11 +70,15 @@ export function SalesCustomersPage() {
                   {isAdmin && ` · ${c.salespersonName ?? 'Sin asignar'}`}
                 </p>
               </div>
+              <Button variant="outline" size="lg" asChild>
+                <Link to={`/preventa/pedido?cliente=${c.id}`} aria-label={`Tomar pedido a ${c.businessName}`}>
+                  <ShoppingCartIcon /> Pedido
+                </Link>
+              </Button>
             </li>
           ))}
         </ul>
       )}
-      <p className="text-center text-xs text-muted-foreground">Tomar pedidos desde acá llega en la Fase 4.</p>
     </div>
   )
 }

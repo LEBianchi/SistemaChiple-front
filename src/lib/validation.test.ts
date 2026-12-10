@@ -33,3 +33,15 @@ describe('números como los tipea la gente', () => {
     expect(formatBulks(12, 3)).toBe('12 bultos + 3 u.')
   })
 })
+
+describe('parseDecimal (formato argentino)', () => {
+  it('punto de miles sin coma = miles, no decimales', () => {
+    expect(parseDecimal('12.500')).toBe(12_500)
+    expect(parseDecimal('1.250.000')).toBe(1_250_000)
+    expect(parseDecimal('18.500,50')).toBe(18_500.5)
+    expect(parseDecimal('18500,5')).toBe(18_500.5)
+    expect(parseDecimal('12.5')).toBe(12.5)
+    expect(parseDecimal('12.50')).toBe(12.5)
+    expect(parseDecimal('abc')).toBeNaN()
+  })
+})

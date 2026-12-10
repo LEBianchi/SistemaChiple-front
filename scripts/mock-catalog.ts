@@ -42,6 +42,17 @@ const stock = new Map<string, number>() // productId => unidades
 const movements: Movement[] = []
 const customers: Customer[] = []
 const receipts: Receipt[] = []
+
+// Fase 4: pedidos y remitos
+interface OrderLine { id: string; productId: string; presentationId: string; productCode: string; productName: string; presentationName: string; unitsPerPresentation: number; quantity: number; unitPrice: number; subtotal: number }
+interface Order {
+  id: string; status: 'Confirmed' | 'Cancelled'; source: 'Online' | 'OfflineSync'; customerId: string; customerCode: string; customerName: string
+  salespersonId: string; salespersonName: string; paymentCondition: string; orderedAt: string; confirmedAt: string
+  cancelledAt: string | null; cancelledById: string | null; cancellationReason: string | null; notes: string | null; total: number
+  lines: OrderLine[]; noteId: string; noteNumber: number
+}
+const orders: Order[] = []
+let deliveryNoteSeq = 0
 let productSeq = 0
 let customerSeq = 0
 let seeded = false
@@ -372,8 +383,23 @@ export async function handleCatalog(ctx: MockContext, req: IncomingMessage, res:
         .filter((p) => p.isActive && matchesProduct(p, search) && (!q.get('categoryId') || p.categoryId === q.get('categoryId')))
         .sort((a, b) => Number(b.code === exact || b.barcode === exact) - Number(a.code === exact || a.barcode === exact) || a.name.localeCompare(b.name))
         .slice(0, Math.min(Number(q.get('limit') ?? 30) || 30, 100))
-        .map((p) => { const d = productDto(p); return { id: d.id, code: d.code, name: d.name, brand: d.brand, categoryName: d.categoryName, presentationId: d.presentationId, presentationName: d.presentationName, unitsPerBulk: d.unitsPerBulk, price: d.price, barcode: d.barcode, stock: d.stock } })
+        .map(salesItem)
       send(res, 200, list); return true
+    }
+    if (path === '/api/sales/catalog/snapshot') {
+      send(res, 200, { generatedAt: nowIso(), items: products.filter((p) => p.isActive).sort((a, b) => a.name.localeCompare(b.name)).map(salesItem) })
+      return true
+    }
+    if (path === '/api/sales/orders' && method === 'POST') return placeOrder(ctx, req, res, user)
+    if (path === '/api/sales/orders' && method === 'GET') {
+      const list = orders.filter((o) => o.salespersonId === user.id && (!q.get('customerId') || o.customerId === q.get('customerId')))
+      send(res, 200, paged(sortOrders(list).map(orderListItem), url)); return true
+    }
+    const om = path.match(/^\/api\/sales\/orders\/([^/]+)$/)
+    if (om && method === 'GET') {
+      const o = orders.find((x) => x.id === om[1])
+      if (!o || (user.role !== 'Admin' && o.salespersonId !== user.id)) return (problem(res, 404, 'not_found', `No se encontró el pedido '${om[1]}'.`), true)
+      send(res, 200, orderDto(ctx, o)); return true
     }
     if (path === '/api/sales/customers') {
       const list = customers
@@ -384,5 +410,135 @@ export async function handleCatalog(ctx: MockContext, req: IncomingMessage, res:
     }
   }
 
+  // ---------- Pedidos (back-office) ----------
+  if (path.startsWith('/api/orders')) {
+    if (!backOffice(user)) return forbid()
+    if (path === '/api/orders' && method === 'GET') {
+      const from = q.get('from'), to = q.get('to')
+      const start = from ? Date.parse(`${from}T00:00:00-03:00`) : -Infinity
+      const end = to ? Date.parse(`${to}T00:00:00-03:00`) + 86_400_000 : Infinity
+      const search = q.get('search')?.trim() ?? ''
+      const num = search.match(/^(?:[Rr]\s*)?(?:(\d{1,4})\s*-\s*)?(\d{1,8})$/)
+      const list = orders
+        .filter((o) => Date.parse(o.confirmedAt) >= start && Date.parse(o.confirmedAt) < end)
+        .filter((o) => !q.get('salespersonId') || o.salespersonId === q.get('salespersonId'))
+        .filter((o) => !q.get('customerId') || o.customerId === q.get('customerId'))
+        .filter((o) => !q.get('status') || o.status === q.get('status'))
+        .filter((o) => (num ? o.noteNumber === Number(num[2]) : terms(search).every((t) => o.customerName.toLowerCase().includes(t) || o.customerCode.toLowerCase().includes(t))))
+      send(res, 200, paged(sortOrders(list).map(orderListItem), url)); return true
+    }
+    const m = idMatch('/api/orders')
+    const o = m ? orders.find((x) => x.id === m[1]) : undefined
+    if (!o) return (problem(res, 404, 'not_found', 'No se encontró el pedido.'), true)
+    if (!m![2] && method === 'GET') { send(res, 200, orderDto(ctx, o)); return true }
+    if (m![2] === 'cancel' && method === 'POST') {
+      if (user.role !== 'Admin') return (problem(res, 403, 'forbidden', 'Tu rol no tiene acceso a esta operación.'), true)
+      const b = await readJson<{ reason?: string }>(req)
+      if (!b.reason?.trim()) return invalid({ reason: ['Indicá el motivo de la anulación.'] })
+      if (o.status === 'Cancelled') return (problem(res, 409, 'order_already_cancelled', 'El pedido ya estaba anulado.'), true)
+      const reason = b.reason.trim()
+      Object.assign(o, { status: 'Cancelled', cancelledAt: nowIso(), cancelledById: user.id, cancellationReason: reason })
+      const perProduct = new Map<string, number>()
+      for (const l of o.lines) perProduct.set(l.productId, (perProduct.get(l.productId) ?? 0) + l.quantity * l.unitsPerPresentation)
+      for (const [productId, units] of perProduct) addMovement(productId, 'OrderCancellation', units, `Anulación ${noteNumber(o)}: ${reason}`, 'Order', o.id, user.id)
+      send(res, 200, orderDto(ctx, o)); return true
+    }
+  }
+
   return false
+}
+
+// ---------------------------------------------------------------- pedidos
+const salesItem = (p: Product) => {
+  const d = productDto(p)
+  return { id: d.id, code: d.code, name: d.name, brand: d.brand, categoryId: d.categoryId, categoryName: d.categoryName, presentationId: d.presentationId, presentationName: d.presentationName, unitsPerBulk: d.unitsPerBulk, price: d.price, barcode: d.barcode, stock: d.stock }
+}
+const noteNumber = (o: Order) => `R 0001-${String(o.noteNumber).padStart(8, '0')}`
+const sortOrders = (list: Order[]) => [...list].sort((a, b) => b.confirmedAt.localeCompare(a.confirmedAt) || b.noteNumber - a.noteNumber)
+const orderListItem = (o: Order) => ({
+  id: o.id, status: o.status, source: o.source, orderedAt: o.orderedAt, confirmedAt: o.confirmedAt, customerId: o.customerId,
+  customerCode: o.customerCode, customerName: o.customerName, salespersonId: o.salespersonId, salespersonName: o.salespersonName,
+  paymentCondition: o.paymentCondition, lineCount: o.lines.length, totalQuantity: o.lines.reduce((a, l) => a + l.quantity, 0), total: o.total,
+  deliveryNoteNumber: noteNumber(o),
+})
+const orderDto = (ctx: MockContext, o: Order) => ({
+  id: o.id, status: o.status, source: o.source, customerId: o.customerId, customerCode: o.customerCode, customerName: o.customerName,
+  salespersonId: o.salespersonId, salespersonName: o.salespersonName, paymentCondition: o.paymentCondition, orderedAt: o.orderedAt,
+  confirmedAt: o.confirmedAt, cancelledAt: o.cancelledAt, cancelledByName: userName(ctx, o.cancelledById), cancellationReason: o.cancellationReason,
+  notes: o.notes, totalQuantity: o.lines.reduce((a, l) => a + l.quantity, 0), total: o.total,
+  deliveryNote: {
+    id: o.noteId, number: noteNumber(o), pointOfSale: 1, sequenceNumber: o.noteNumber, issuedAt: o.confirmedAt, customerCode: o.customerCode,
+    customerName: o.customerName, customerTaxId: null, customerAddress: null, salespersonName: o.salespersonName, paymentCondition: o.paymentCondition,
+    total: o.total, isVoided: o.status === 'Cancelled', voidedAt: o.cancelledAt, voidReason: o.cancellationReason,
+  },
+  lines: [...o.lines].sort((a, b) => a.productName.localeCompare(b.productName)),
+})
+
+interface PlaceOrderBody {
+  id?: string; customerId?: string; paymentCondition?: string | null; orderedAt?: string | null; notes?: string | null; takenOffline?: boolean
+  lines?: { productId: string; presentationId: string; quantity: number; expectedUnitPrice: number }[]
+}
+
+/** Igual que OrderService.PlaceAsync: idempotente por Id, valida TODO contra el estado actual y devuelve todos los conflictos juntos. */
+async function placeOrder(ctx: MockContext, req: IncomingMessage, res: ServerResponse, user: AuthUser): Promise<boolean> {
+  const { send, problem, readJson } = ctx
+  const b = await readJson<PlaceOrderBody>(req)
+  const lines = b.lines ?? []
+  if (!b.id || !b.customerId || lines.length === 0)
+    return (problem(res, 400, 'validation_error', 'Revisá los campos marcados.', { lines: lines.length ? [] : ['El pedido no tiene productos.'] }), true)
+  if (new Set(lines.map((l) => l.presentationId)).size !== lines.length)
+    return (problem(res, 400, 'validation_error', 'Revisá los campos marcados.', { lines: ['Hay productos repetidos: sumá las cantidades en un solo renglón.'] }), true)
+
+  const existing = orders.find((o) => o.id === b.id)
+  if (existing) {
+    if (existing.salespersonId !== user.id) return (problem(res, 409, 'order_id_taken', 'Ya existe otro pedido con ese identificador.'), true)
+    send(res, 200, orderDto(ctx, existing)); return true
+  }
+
+  const customer = customers.find((c) => c.id === b.customerId)
+  if (!customer) return (problem(res, 404, 'not_found', `No se encontró el cliente '${b.customerId}'.`), true)
+  if (user.role !== 'Admin' && customer.salespersonId !== user.id) return (problem(res, 403, 'customer_not_in_portfolio', 'Ese cliente no pertenece a tu cartera.'), true)
+  if (!customer.isActive) return (problem(res, 422, 'customer_inactive', `El cliente '${customer.businessName}' está inactivo.`), true)
+
+  const issues: unknown[] = []
+  const required = new Map<string, number>()
+  const valid: { index: number; line: (typeof lines)[number]; product: Product }[] = []
+  lines.forEach((line, index) => {
+    const p = products.find((x) => x.id === line.productId)
+    if (!p || !p.isActive || p.presentationId !== line.presentationId) {
+      issues.push({ lineIndex: index, productId: line.productId, presentationId: line.presentationId, productName: p?.name ?? 'Producto inexistente', reason: 'product_unavailable', expectedUnitPrice: line.expectedUnitPrice, currentUnitPrice: null, requestedQuantity: line.quantity, availableQuantity: null })
+      return
+    }
+    const available = Math.floor((stock.get(p.id) ?? 0) / p.unitsPerBulk)
+    if (round2(line.expectedUnitPrice) !== p.price)
+      issues.push({ lineIndex: index, productId: p.id, presentationId: p.presentationId, productName: p.name, reason: 'price_changed', expectedUnitPrice: line.expectedUnitPrice, currentUnitPrice: p.price, requestedQuantity: line.quantity, availableQuantity: available })
+    required.set(p.id, (required.get(p.id) ?? 0) + line.quantity * p.unitsPerBulk)
+    valid.push({ index, line, product: p })
+  })
+  for (const v of valid) {
+    if ((required.get(v.product.id) ?? 0) > (stock.get(v.product.id) ?? 0))
+      issues.push({ lineIndex: v.index, productId: v.product.id, presentationId: v.product.presentationId, productName: v.product.name, reason: 'insufficient_stock', expectedUnitPrice: v.line.expectedUnitPrice, currentUnitPrice: v.product.price, requestedQuantity: v.line.quantity, availableQuantity: Math.floor((stock.get(v.product.id) ?? 0) / v.product.unitsPerBulk) })
+  }
+  if (issues.length > 0) {
+    issues.sort((a, b) => (a as { lineIndex: number }).lineIndex - (b as { lineIndex: number }).lineIndex)
+    send(res, 409, { status: 409, title: 'El pedido cambió', detail: 'El pedido no se pudo confirmar: cambiaron precios o stock. Revisalo y volvé a enviarlo.', code: 'order_conflict', issues, traceId: randomUUID() })
+    return true
+  }
+
+  const now = nowIso()
+  const orderLines: OrderLine[] = valid.map(({ line, product: p }) => ({
+    id: randomUUID(), productId: p.id, presentationId: p.presentationId, productCode: p.code, productName: p.name, presentationName: 'Bulto',
+    unitsPerPresentation: p.unitsPerBulk, quantity: line.quantity, unitPrice: p.price, subtotal: round2(p.price * line.quantity),
+  }))
+  const orderedAt = b.orderedAt && Date.parse(b.orderedAt) <= Date.now() ? b.orderedAt : now
+  const order: Order = {
+    id: b.id, status: 'Confirmed', source: b.takenOffline ? 'OfflineSync' : 'Online', customerId: customer.id, customerCode: customer.code,
+    customerName: customer.businessName, salespersonId: user.id, salespersonName: user.fullName, paymentCondition: b.paymentCondition ?? 'Cash',
+    orderedAt, confirmedAt: now, cancelledAt: null, cancelledById: null, cancellationReason: null, notes: b.notes?.trim() || null,
+    total: round2(orderLines.reduce((a, l) => a + l.subtotal, 0)), lines: orderLines, noteId: randomUUID(), noteNumber: ++deliveryNoteSeq,
+  }
+  orders.push(order)
+  for (const [productId, units] of required) addMovement(productId, 'Sale', -units, `Venta ${noteNumber(order)} ${customer.businessName}`, 'Order', order.id, user.id)
+  send(res, 201, orderDto(ctx, order))
+  return true
 }
