@@ -42,3 +42,6 @@ export function todayIso(): string {
   const d = new Date()
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
 }
+
+/** "30500012345" => "30-50001234-5". */
+export const formatCuit = (taxId: string) => (taxId.length === 11 ? `${taxId.slice(0, 2)}-${taxId.slice(2, 10)}-${taxId.slice(10)}` : taxId)

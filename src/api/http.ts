@@ -38,7 +38,9 @@ async function readProblem(response: Response): Promise<ProblemDetails> {
 
 async function send<T>(path: string, options: RequestOptions): Promise<T> {
   const headers: Record<string, string> = { Accept: 'application/json' }
-  if (options.body !== undefined) headers['Content-Type'] = 'application/json'
+  // FormData (archivos): el navegador arma el Content-Type multipart con su boundary.
+  const isForm = typeof FormData !== 'undefined' && options.body instanceof FormData
+  if (options.body !== undefined && !isForm) headers['Content-Type'] = 'application/json'
 
   const token = options.auth === false ? null : tokenStore.getAccessToken()
   if (token) headers.Authorization = `Bearer ${token}`
@@ -48,7 +50,7 @@ async function send<T>(path: string, options: RequestOptions): Promise<T> {
     response = await fetch(buildUrl(path, options.query), {
       method: options.method ?? 'GET',
       headers,
-      body: options.body === undefined ? undefined : JSON.stringify(options.body),
+      body: options.body === undefined ? undefined : isForm ? (options.body as FormData) : JSON.stringify(options.body),
       signal: options.signal,
     })
   } catch (error) {

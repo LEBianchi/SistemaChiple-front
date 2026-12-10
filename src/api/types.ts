@@ -268,6 +268,35 @@ export interface GoodsReceiptLineDto {
   quantity: number
   unitCost: number
   subtotal: number
+  /** Código del artículo en la factura del proveedor (ingresos por foto). */
+  supplierProductCode?: string | null
+}
+
+/** Renglón tal como lo leyó la IA de la factura. */
+export interface ExtractedInvoiceLine {
+  description: string
+  supplierCode: string | null
+  barcode: string | null
+  quantity: number
+  unitsPerPackage: number | null
+  unitPrice: number | null
+  discountPercent: number | null
+  lineTotal: number | null
+}
+
+/** Lo que leyó la IA de la factura (Fase 7). */
+export interface ExtractedInvoice {
+  isInvoice: boolean
+  supplierName: string | null
+  supplierTaxId: string | null
+  invoiceType: string | null
+  invoiceNumber: string | null
+  invoiceDate: string | null
+  subtotal: number | null
+  total: number | null
+  lines: ExtractedInvoiceLine[]
+  warnings: string[]
+  model?: string | null
 }
 
 export interface GoodsReceiptDto {
@@ -286,6 +315,8 @@ export interface GoodsReceiptDto {
   confirmedByName: string | null
   rowVersion: number
   lines: GoodsReceiptLineDto[]
+  /** Solo ingresos por foto. */
+  scan?: ExtractedInvoice | null
 }
 
 export interface GoodsReceiptListFilters {
@@ -296,12 +327,23 @@ export interface GoodsReceiptListFilters {
   pageSize?: number
 }
 
+export interface GoodsReceiptLineRequest {
+  /** null = renglón leído de la factura que todavía no se asoció (solo borrador). */
+  productId: string | null
+  presentationId: string | null
+  quantity: number
+  unitCost: number
+  /** Ingresos por foto: cómo lo llama la factura (con esto se aprende el matcheo al confirmar). */
+  rawDescription?: string | null
+  supplierProductCode?: string | null
+}
+
 export interface SaveGoodsReceiptRequest {
   supplierId: string | null
   supplierInvoiceNumber: string | null
   invoiceDate: string | null
   notes: string | null
-  lines: { productId: string; presentationId: string | null; quantity: number; unitCost: number }[]
+  lines: GoodsReceiptLineRequest[]
   rowVersion?: number
 }
 

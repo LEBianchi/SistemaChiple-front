@@ -29,10 +29,16 @@ interface Product {
 }
 interface Movement { id: string; productId: string; occurredAt: string; type: string; quantity: number; balanceAfter: number; reason: string | null; referenceType: string; referenceId: string | null; userId: string }
 interface Customer { id: string; code: string; businessName: string; salespersonId: string | null; isActive: boolean; rowVersion: number; createdAt: string }
-interface ReceiptLine { id: string; productId: string; presentationId: string; quantity: number; unitCost: number }
+interface ReceiptLine { id: string; productId: string | null; presentationId: string | null; quantity: number; unitCost: number; rawDescription: string | null; supplierProductCode: string | null }
+interface ScanLine { description: string; supplierCode: string | null; barcode: string | null; quantity: number; unitsPerPackage: number | null; unitPrice: number | null; discountPercent: number | null; lineTotal: number | null }
+interface Scan {
+  isInvoice: boolean; supplierName: string | null; supplierTaxId: string | null; invoiceType: string | null; invoiceNumber: string | null
+  invoiceDate: string | null; subtotal: number | null; total: number | null; lines: ScanLine[]; warnings: string[]; model: string
+}
 interface Receipt {
-  id: string; status: 'Draft' | 'Confirmed' | 'Discarded'; supplierId: string | null; supplierInvoiceNumber: string | null; invoiceDate: string | null
+  id: string; status: 'Draft' | 'Confirmed' | 'Discarded'; source: 'Manual' | 'InvoiceScan'; supplierId: string | null; supplierInvoiceNumber: string | null; invoiceDate: string | null
   notes: string | null; lines: ReceiptLine[]; createdAt: string; createdById: string; confirmedAt: string | null; confirmedById: string | null; rowVersion: number
+  scan: Scan | null
 }
 
 const categories: Category[] = []
@@ -42,6 +48,9 @@ const stock = new Map<string, number>() // productId => unidades
 const movements: Movement[] = []
 const customers: Customer[] = []
 const receipts: Receipt[] = []
+// Fase 7: lo aprendido de las facturas => "proveedor|c:CODIGO" o "proveedor|d:DESCRIPCION" -> producto
+const supplierMappings = new Map<string, string>()
+let scanSeq = 0
 
 // Fase 4: pedidos y remitos
 interface OrderLine { id: string; productId: string; presentationId: string; productCode: string; productName: string; presentationName: string; unitsPerPresentation: number; quantity: number; unitPrice: number; subtotal: number }
@@ -141,15 +150,19 @@ const productDto = (p: Product) => ({
 const userName = (ctx: MockContext, id: string | null) => ctx.users().find((u) => u.id === id)?.fullName ?? null
 const customerDto = (ctx: MockContext, c: Customer) => ({ ...c, salespersonName: userName(ctx, c.salespersonId) })
 function receiptLineDto(l: ReceiptLine) {
-  const p = products.find((x) => x.id === l.productId)!
-  return { id: l.id, productId: p.id, productCode: p.code, productName: p.name, rawDescription: p.name, presentationId: l.presentationId, presentationName: 'Bulto', unitsPerPresentation: p.unitsPerBulk, quantity: l.quantity, unitCost: l.unitCost, subtotal: round2(l.quantity * l.unitCost) }
+  const p = products.find((x) => x.id === l.productId)
+  return {
+    id: l.id, productId: p?.id ?? null, productCode: p?.code ?? null, productName: p?.name ?? null, rawDescription: l.rawDescription ?? p?.name ?? '',
+    presentationId: p ? l.presentationId : null, presentationName: p ? 'Bulto' : null, unitsPerPresentation: p?.unitsPerBulk ?? null,
+    quantity: l.quantity, unitCost: l.unitCost, subtotal: round2(l.quantity * l.unitCost), supplierProductCode: l.supplierProductCode,
+  }
 }
 const totalCost = (r: Receipt) => round2(r.lines.reduce((acc, l) => acc + l.quantity * l.unitCost, 0))
 const receiptDto = (ctx: MockContext, r: Receipt) => ({
-  id: r.id, status: r.status, source: 'Manual', supplierId: r.supplierId, supplierName: suppliers.find((s) => s.id === r.supplierId)?.name ?? null,
+  id: r.id, status: r.status, source: r.source, supplierId: r.supplierId, supplierName: suppliers.find((s) => s.id === r.supplierId)?.name ?? null,
   supplierInvoiceNumber: r.supplierInvoiceNumber, invoiceDate: r.invoiceDate, notes: r.notes, totalCost: totalCost(r), createdAt: r.createdAt,
   createdByName: userName(ctx, r.createdById), confirmedAt: r.confirmedAt, confirmedByName: userName(ctx, r.confirmedById), rowVersion: r.rowVersion,
-  lines: r.lines.map(receiptLineDto),
+  lines: r.lines.map(receiptLineDto), scan: r.source === 'InvoiceScan' ? r.scan : null,
 })
 
 // ---------------------------------------------------------------- helpers
@@ -406,27 +419,57 @@ export async function handleCatalog(ctx: MockContext, req: IncomingMessage, res:
         })
       send(res, 200, paged(list, url)); return true
     }
+    const dupInvoice0 = (supplierId: string | null, number: string | null) =>
+      !!supplierId && !!number && receipts.some((x) => x.status !== 'Discarded' && x.supplierId === supplierId && x.supplierInvoiceNumber === number)
+    if (path === '/api/goods-receipts/scan' && method === 'POST') {
+      const files = await readMultipartFiles(req)
+      if (files.length === 0) return (problem(res, 422, 'invoice_files_required', 'Subí al menos una foto o PDF de la factura.'), true)
+      if (files.length > 5) return (problem(res, 422, 'invoice_files_too_many', 'Máximo 5 archivos por factura.'), true)
+      await new Promise((r) => setTimeout(r, 1500)) // la IA tarda
+      if (files.some((f) => /borrosa/i.test(f))) return (problem(res, 422, 'invoice_not_readable', 'No reconocí una factura en los archivos. Sacá la foto derecha, de cerca y con buena luz.'), true)
+      const scan = sampleScan(files.length)
+      const supplier = suppliers.find((x) => x.isActive && x.taxId === scan.supplierTaxId?.replace(/\D/g, ''))
+      if (dupInvoice0(supplier?.id ?? null, scan.invoiceNumber)) return (problem(res, 409, 'duplicate_supplier_invoice', `La factura ${scan.invoiceNumber} de ${supplier!.name} ya está cargada en otro ingreso.`), true)
+      const lines: ReceiptLine[] = scan.lines.map((l) => {
+        const learned = supplier && (supplierMappings.get(`${supplier.id}|c:${l.supplierCode?.toUpperCase()}`) ?? supplierMappings.get(`${supplier.id}|d:${l.description.toUpperCase()}`))
+        const byEan = l.barcode ? products.find((p) => p.isActive && p.barcode === l.barcode) : undefined
+        const p = products.find((x) => x.id === learned && x.isActive) ?? byEan
+        const unitCost = l.lineTotal ? round2(l.lineTotal / l.quantity) : (l.unitPrice ?? 0)
+        return { id: randomUUID(), productId: p?.id ?? null, presentationId: p?.presentationId ?? null, quantity: Math.max(1, Math.round(l.quantity)), unitCost, rawDescription: l.description, supplierProductCode: l.supplierCode }
+      })
+      const r: Receipt = {
+        id: randomUUID(), status: 'Draft', source: 'InvoiceScan', supplierId: supplier?.id ?? null, supplierInvoiceNumber: scan.invoiceNumber,
+        invoiceDate: scan.invoiceDate, notes: null, lines, createdAt: nowIso(), createdById: user.id, confirmedAt: null, confirmedById: null, rowVersion: 1, scan,
+      }
+      receipts.push(r); send(res, 201, receiptDto(ctx, r)); return true
+    }
     const m = idMatch('/api/goods-receipts')
     const dupInvoice = (r: Pick<Receipt, 'id' | 'supplierId' | 'supplierInvoiceNumber'>) =>
       !!r.supplierId && !!r.supplierInvoiceNumber && receipts.some((x) => x.id !== r.id && x.status !== 'Discarded' && x.supplierId === r.supplierId && x.supplierInvoiceNumber === r.supplierInvoiceNumber)
     if ((path === '/api/goods-receipts' && method === 'POST') || (m && !m[2] && method === 'PUT')) {
-      const b = await readJson<{ supplierId?: string | null; supplierInvoiceNumber?: string | null; invoiceDate?: string | null; notes?: string | null; lines?: { productId: string; presentationId?: string | null; quantity: number; unitCost: number }[]; rowVersion?: number }>(req)
+      const b = await readJson<{ supplierId?: string | null; supplierInvoiceNumber?: string | null; invoiceDate?: string | null; notes?: string | null; lines?: { productId: string | null; presentationId?: string | null; quantity: number; unitCost: number; rawDescription?: string | null; supplierProductCode?: string | null }[]; rowVersion?: number }>(req)
       const existing = m ? receipts.find((r) => r.id === m[1]) : undefined
       if (m && !existing) return (problem(res, 404, 'not_found', 'No se encontró el ingreso.'), true)
       if (existing && b.rowVersion !== undefined && b.rowVersion !== existing.rowVersion) return (problem(res, 409, 'concurrency_conflict', 'Otro usuario modificó este ingreso mientras lo tenías abierto. Recargalo para ver los cambios.'), true)
       if (existing && existing.status !== 'Draft') return (problem(res, 422, 'goods_receipt_not_draft', 'El ingreso ya no es un borrador.'), true)
       const lines: ReceiptLine[] = []
       for (const [i, l] of (b.lines ?? []).entries()) {
+        if (!Number.isInteger(l.quantity) || l.quantity < 1) return invalid({ [`lines[${i}].quantity`]: ['La cantidad va de 1 a 100.000.'] })
+        if (!l.productId) {
+          if (!l.rawDescription?.trim()) return invalid({ [`lines[${i}].rawDescription`]: ['Elegí el producto.'] })
+          lines.push({ id: randomUUID(), productId: null, presentationId: null, quantity: l.quantity, unitCost: round2(l.unitCost ?? 0), rawDescription: l.rawDescription.trim(), supplierProductCode: l.supplierProductCode ?? null })
+          continue
+        }
         const p = products.find((x) => x.id === l.productId)
         if (!p) return (problem(res, 422, 'product_not_found', `El renglón ${i + 1} tiene un producto que no existe.`), true)
         if (!p.isActive) return (problem(res, 422, 'product_inactive', `'${p.name}' está inactivo. Activalo antes de ingresarle mercadería.`), true)
         if (!Number.isInteger(l.quantity) || l.quantity < 1) return invalid({ [`lines[${i}].quantity`]: ['La cantidad va de 1 a 100.000.'] })
-        lines.push({ id: randomUUID(), productId: p.id, presentationId: l.presentationId ?? p.presentationId, quantity: l.quantity, unitCost: round2(l.unitCost ?? 0) })
+        lines.push({ id: randomUUID(), productId: p.id, presentationId: l.presentationId ?? p.presentationId, quantity: l.quantity, unitCost: round2(l.unitCost ?? 0), rawDescription: l.rawDescription?.trim() || null, supplierProductCode: l.supplierProductCode ?? null })
       }
       const header = { supplierId: b.supplierId ?? null, supplierInvoiceNumber: b.supplierInvoiceNumber?.trim() || null, invoiceDate: b.invoiceDate ?? null, notes: b.notes ?? null }
       if (dupInvoice({ id: existing?.id ?? '', ...header })) return (problem(res, 409, 'duplicate_supplier_invoice', `La factura ${header.supplierInvoiceNumber} de ese proveedor ya está cargada en otro ingreso.`), true)
       if (existing) { Object.assign(existing, header, { lines, rowVersion: existing.rowVersion + 1 }); send(res, 200, receiptDto(ctx, existing)); return true }
-      const r: Receipt = { id: randomUUID(), status: 'Draft', ...header, lines, createdAt: nowIso(), createdById: user.id, confirmedAt: null, confirmedById: null, rowVersion: 1 }
+      const r: Receipt = { id: randomUUID(), status: 'Draft', source: 'Manual', ...header, lines, createdAt: nowIso(), createdById: user.id, confirmedAt: null, confirmedById: null, rowVersion: 1, scan: null }
       receipts.push(r); send(res, 201, receiptDto(ctx, r)); return true
     }
     const r = m ? receipts.find((x) => x.id === m[1]) : undefined
@@ -437,11 +480,16 @@ export async function handleCatalog(ctx: MockContext, req: IncomingMessage, res:
       if (b.rowVersion !== undefined && b.rowVersion !== r.rowVersion) return (problem(res, 409, 'concurrency_conflict', 'Otro usuario modificó este ingreso mientras lo tenías abierto. Recargalo para ver los cambios.'), true)
       if (r.status !== 'Draft') return (problem(res, 422, 'goods_receipt_not_draft', 'El ingreso ya no es un borrador.'), true)
       if (r.lines.length === 0) return (problem(res, 422, 'goods_receipt_empty', 'El ingreso no tiene renglones.'), true)
+      const unmatched = r.lines.filter((l) => !l.productId).length
+      if (unmatched > 0) return (problem(res, 422, 'goods_receipt_unmatched_lines', `Hay ${unmatched} renglón(es) sin asociar a un producto.`), true)
       if (dupInvoice(r)) return (problem(res, 409, 'duplicate_supplier_invoice', `La factura ${r.supplierInvoiceNumber} de ese proveedor ya está cargada en otro ingreso.`), true)
       const supplierName = suppliers.find((s) => s.id === r.supplierId)?.name
       const reason = ['Ingreso', supplierName, r.supplierInvoiceNumber && `fact. ${r.supplierInvoiceNumber}`].filter(Boolean).join(' ')
       const perProduct = new Map<string, number>()
-      for (const l of r.lines) perProduct.set(l.productId, (perProduct.get(l.productId) ?? 0) + l.quantity * products.find((p) => p.id === l.productId)!.unitsPerBulk)
+      for (const l of r.lines) perProduct.set(l.productId!, (perProduct.get(l.productId!) ?? 0) + l.quantity * products.find((p) => p.id === l.productId)!.unitsPerBulk)
+      if (r.source === 'InvoiceScan' && r.supplierId)
+        for (const l of r.lines.filter((x) => x.rawDescription))
+          supplierMappings.set(l.supplierProductCode ? `${r.supplierId}|c:${l.supplierProductCode.toUpperCase()}` : `${r.supplierId}|d:${l.rawDescription!.toUpperCase()}`, l.productId!)
       for (const [productId, units] of perProduct) addMovement(productId, 'GoodsReceipt', units, reason, 'GoodsReceipt', r.id, user.id)
       Object.assign(r, { status: 'Confirmed', confirmedAt: nowIso(), confirmedById: user.id, rowVersion: r.rowVersion + 1 })
       send(res, 200, receiptDto(ctx, r)); return true
@@ -643,4 +691,32 @@ async function placeOrder(ctx: MockContext, req: IncomingMessage, res: ServerRes
   for (const [productId, units] of required) addMovement(productId, 'Sale', -units, `Venta ${noteNumber(order)} ${customer.businessName}`, 'Order', order.id, user.id)
   send(res, 201, orderDto(ctx, order))
   return true
+}
+
+// ---------------------------------------------------------------- Fase 7 (factura por foto)
+/** Nombres de los archivos de un multipart (el mock no los lee: simula lo que devolvería la IA). */
+async function readMultipartFiles(req: IncomingMessage): Promise<string[]> {
+  const chunks: Buffer[] = []
+  for await (const chunk of req) chunks.push(chunk as Buffer)
+  const raw = Buffer.concat(chunks).toString('latin1')
+  return [...raw.matchAll(/name="files"; filename="([^"]*)"/g)].map((m) => m[1] ?? '')
+}
+
+/** Factura de ejemplo de Arcor (mismo CUIT que el proveedor sembrado): 2 productos conocidos, 1 por EAN, 1 nuevo. */
+function sampleScan(pages: number): Scan {
+  const byName = (name: string) => products.find((p) => p.name === name)
+  const pico = byName('Chupetín Pico Dulce')
+  const number = `0005-${String(1200 + ++scanSeq).padStart(8, '0')}`
+  const lines: ScanLine[] = [
+    { description: 'CHUPETIN PICO DULCE X 50', supplierCode: '10023', barcode: pico?.barcode ?? null, quantity: 5, unitsPerPackage: 50, unitPrice: 7_200, discountPercent: null, lineTotal: 36_000 },
+    { description: 'BON O BON LECHE 30U', supplierCode: '10871', barcode: null, quantity: 3, unitsPerPackage: 30, unitPrice: 12_480, discountPercent: null, lineTotal: 37_440 },
+    { description: 'CARAMELO BUTTER TOFFEES CHOC X 10', supplierCode: '20110', barcode: null, quantity: 2, unitsPerPackage: 10, unitPrice: 13_120, discountPercent: 5, lineTotal: 24_928 },
+    { description: 'TURRON ARCOR 25G X 50', supplierCode: '30544', barcode: withCheckDigit('779004001234'), quantity: 4, unitsPerPackage: 50, unitPrice: 15_900, discountPercent: null, lineTotal: 63_600 },
+  ]
+  const subtotal = round2(lines.reduce((a, l) => a + (l.lineTotal ?? 0), 0))
+  return {
+    isInvoice: true, supplierName: 'ARCOR S.A.I.C.', supplierTaxId: '30-50279317-5', invoiceType: 'A', invoiceNumber: number,
+    invoiceDate: new Date(Date.now() - 86_400_000).toISOString().slice(0, 10), subtotal, total: round2(subtotal * 1.21), lines,
+    warnings: pages > 1 ? [] : ['Renglón 3: el precio unitario se lee con dificultad.'], model: 'mock',
+  }
 }

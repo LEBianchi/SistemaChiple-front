@@ -34,8 +34,10 @@ export function ReceiptsPage() {
         description="Lo que entra al depósito. El stock se suma recién al confirmar."
         actions={
           <>
-            <Button variant="outline" disabled title="Llega en la Fase 7">
-              <CameraIcon /> Desde foto de factura
+            <Button variant="outline" asChild>
+              <Link to="/admin/ingresos/factura">
+                <CameraIcon /> Desde foto de factura
+              </Link>
             </Button>
             <Button asChild>
               <Link to="/admin/ingresos/nuevo">
@@ -103,7 +105,7 @@ export function ReceiptsPage() {
                     <TableCell className="whitespace-normal">
                       <div>{r.supplierName ?? <span className="text-muted-foreground">Sin proveedor</span>}</div>
                       <div className="text-xs text-muted-foreground">
-                        {[r.supplierInvoiceNumber, r.invoiceDate && formatDate(r.invoiceDate), `${r.lineCount} renglones`].filter(Boolean).join(' · ')}
+                        {[r.source === 'InvoiceScan' && 'desde foto', r.supplierInvoiceNumber, r.invoiceDate && formatDate(r.invoiceDate), `${r.lineCount} renglones`].filter(Boolean).join(' · ')}
                       </div>
                     </TableCell>
                     <TableCell className="hidden text-right tabular-nums sm:table-cell">{formatNumber(r.totalQuantity)}</TableCell>

@@ -53,6 +53,9 @@ interface Props {
   onOpenChange: (open: boolean) => void
   /** null => alta. */
   product: ProductDto | null
+  /** Alta con datos precargados (ej: un renglón leído de una factura). Pasarlo memoizado: si cambia, se resetea el form. */
+  initial?: Partial<Pick<FormValues, 'name' | 'brand' | 'barcode' | 'unitsPerBulk' | 'preferredSupplierId'>>
+  onSaved?: (product: ProductDto) => void
 }
 
 function toForm(p: ProductDto | null): FormValues {
@@ -69,7 +72,7 @@ function toForm(p: ProductDto | null): FormValues {
   }
 }
 
-export function ProductFormDialog({ open, onOpenChange, product }: Props) {
+export function ProductFormDialog({ open, onOpenChange, product, initial, onSaved }: Props) {
   const isEdit = product !== null
   const { hasRole } = useAuth()
   const canEditPrice = !isEdit || hasRole('Admin')
@@ -84,8 +87,8 @@ export function ProductFormDialog({ open, onOpenChange, product }: Props) {
   const { errors } = form.formState
 
   useEffect(() => {
-    if (open) form.reset(toForm(product))
-  }, [open, product, form])
+    if (open) form.reset(product ? toForm(product) : { ...toForm(null), ...initial })
+  }, [open, product, form, initial])
 
   // Activas + la que ya tiene asignada (aunque esté inactiva), para no "perderla" al editar.
   const categoryOptions = (categories.data ?? []).filter((c) => c.isActive || c.id === product?.categoryId)
@@ -108,6 +111,7 @@ export function ProductFormDialog({ open, onOpenChange, product }: Props) {
         rowVersion: product?.rowVersion,
       })
       toast.success(isEdit ? 'Producto actualizado.' : `Producto ${saved.code} creado.`)
+      onSaved?.(saved)
       onOpenChange(false)
     } catch (error) {
       const field = isApiError(error) ? CODE_ERRORS[error.code] : undefined

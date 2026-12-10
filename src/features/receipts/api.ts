@@ -43,6 +43,24 @@ export function useSaveReceipt() {
   })
 }
 
+/** Fase 7: manda las fotos/PDF de una factura, la IA la lee y vuelve el borrador armado. */
+export function useScanInvoice() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: ({ files, supplierId }: { files: File[]; supplierId: string | null }) => {
+      const form = new FormData()
+      for (const file of files) form.append('files', file, file.name)
+      if (supplierId) form.append('supplierId', supplierId)
+      return apiRequest<GoodsReceiptDto>('/api/goods-receipts/scan', { method: 'POST', body: form })
+    },
+    onSuccess: (receipt) => {
+      queryClient.setQueryData(receiptKeys.detail(receipt.id), receipt)
+      return queryClient.invalidateQueries({ queryKey: [...receiptKeys.all, 'list'] })
+    },
+    meta: { silentError: true },
+  })
+}
+
 export function useConfirmReceipt() {
   const queryClient = useQueryClient()
   const invalidateCatalog = useInvalidateCatalog()

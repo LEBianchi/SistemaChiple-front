@@ -25,6 +25,7 @@ const SuppliersPage = page(() => import('@/features/catalog/SuppliersPage'), 'Su
 const StockPage = page(() => import('@/features/stock/StockPage'), 'StockPage')
 const ReceiptsPage = page(() => import('@/features/receipts/ReceiptsPage'), 'ReceiptsPage')
 const ReceiptEditorPage = page(() => import('@/features/receipts/ReceiptEditorPage'), 'ReceiptEditorPage')
+const ScanInvoicePage = page(() => import('@/features/receipts/ScanInvoicePage'), 'ScanInvoicePage')
 const CustomersPage = page(() => import('@/features/customers/CustomersPage'), 'CustomersPage')
 const SalesCustomersPage = page(() => import('@/features/sales/SalesCustomersPage'), 'SalesCustomersPage')
 const OrderCartPage = page(() => import('@/features/sales/OrderCartPage'), 'OrderCartPage')
@@ -65,6 +66,7 @@ export const routes: RouteObject[] = [
           { path: 'stock/cortes/:id', element: <StockCountPage /> },
           { path: 'ingresos', element: <ReceiptsPage /> },
           { path: 'ingresos/nuevo', element: <ReceiptEditorPage /> },
+          { path: 'ingresos/factura', element: <ScanInvoicePage /> },
           { path: 'ingresos/:id', element: <ReceiptEditorPage /> },
           { path: 'clientes', element: <CustomersPage /> },
           { path: 'pedidos', element: <OrdersPage /> },
