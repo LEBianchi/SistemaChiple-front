@@ -450,3 +450,71 @@ export interface OrderConflictIssue {
   /** En la presentación del renglón (bultos). */
   availableQuantity: number | null
 }
+
+// ------------------------------------------------------------------------------------------------
+// Fase 5: corte de stock y ajustes (cantidades en UNIDADES BASE)
+// ------------------------------------------------------------------------------------------------
+
+export type StockCountStatus = 'Open' | 'Closed' | 'Cancelled'
+
+export const STOCK_COUNT_STATUS_LABELS: Record<StockCountStatus, string> = {
+  Open: 'Abierto',
+  Closed: 'Cerrado',
+  Cancelled: 'Anulado',
+}
+
+export interface StockCountListItemDto {
+  id: string
+  status: StockCountStatus
+  notes: string | null
+  startedAt: string
+  startedByName: string
+  closedAt: string | null
+  closedByName: string | null
+  lineCount: number
+  linesWithDifference: number
+}
+
+export interface StockCountLineDto {
+  productId: string
+  productCode: string
+  productName: string
+  unitsPerBulk: number
+  price: number
+  countedBaseUnits: number
+  /** Stock del sistema en el momento en que se contó. */
+  theoreticalBaseUnits: number
+  /** Contado - sistema (negativo = faltante). */
+  differenceBaseUnits: number
+  differenceValue: number
+  countedByName: string
+  countedAt: string
+}
+
+export interface StockCountDto extends StockCountListItemDto {
+  /** Faltantes valorizados (negativo). */
+  missingValue: number
+  /** Sobrantes valorizados (positivo). */
+  surplusValue: number
+  lines: StockCountLineDto[]
+}
+
+export const ADJUSTMENT_REASONS = ['breakage', 'expired', 'theft', 'loading_error', 'other'] as const
+export type AdjustmentReason = (typeof ADJUSTMENT_REASONS)[number]
+
+export const ADJUSTMENT_REASON_LABELS: Record<AdjustmentReason, string> = {
+  breakage: 'Rotura',
+  expired: 'Vencimiento',
+  theft: 'Robo / faltante',
+  loading_error: 'Error de carga',
+  other: 'Otro',
+}
+
+export interface AdjustStockRequest {
+  productId: string
+  newBaseUnits: number
+  /** Stock que se vio al abrir el ajuste: si cambió, el servidor responde 409 "stock_changed". */
+  expectedCurrentBaseUnits: number
+  reason: AdjustmentReason
+  detail: string | null
+}

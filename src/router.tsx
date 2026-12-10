@@ -32,6 +32,8 @@ const DesktopOrderCartPage = page(() => import('@/features/sales/OrderCartPage')
 const MyOrdersPage = page(() => import('@/features/sales/MyOrdersPage'), 'MyOrdersPage')
 const SalesOrderDetailPage = page(() => import('@/features/sales/SalesOrderDetailPage'), 'SalesOrderDetailPage')
 const OrdersPage = page(() => import('@/features/orders/OrdersPage'), 'OrdersPage')
+const StockCountsPage = page(() => import('@/features/stock/StockCountsPage'), 'StockCountsPage')
+const StockCountPage = page(() => import('@/features/stock/StockCountPage'), 'StockCountPage')
 const OrderDetailPage = page(() => import('@/features/orders/OrderDetailPage'), 'OrderDetailPage')
 
 const withSuspense = (node: ReactNode) => <Suspense fallback={<SplashScreen />}>{node}</Suspense>
@@ -59,6 +61,8 @@ export const routes: RouteObject[] = [
           { path: 'categorias', element: <CategoriesPage /> },
           { path: 'proveedores', element: <SuppliersPage /> },
           { path: 'stock', element: <StockPage /> },
+          { path: 'stock/cortes', element: <StockCountsPage /> },
+          { path: 'stock/cortes/:id', element: <StockCountPage /> },
           { path: 'ingresos', element: <ReceiptsPage /> },
           { path: 'ingresos/nuevo', element: <ReceiptEditorPage /> },
           { path: 'ingresos/:id', element: <ReceiptEditorPage /> },

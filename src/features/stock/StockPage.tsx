@@ -1,7 +1,8 @@
 import { useState } from 'react'
-import { BoxesIcon, HistoryIcon, SearchIcon, TruckIcon } from 'lucide-react'
+import { BoxesIcon, ClipboardCheckIcon, HistoryIcon, SearchIcon, SlidersHorizontalIcon, TruckIcon } from 'lucide-react'
 import { Link } from 'react-router'
 import { STOCK_STATUS_LABELS, type ProductDto, type StockStatus } from '@/api/types'
+import { useAuth } from '@/auth/auth-context'
 import { EmptyCard, ErrorCard, LoadingCard, PageHeader } from '@/components/layout/PageStates'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
@@ -12,6 +13,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { useProducts } from '@/features/catalog/api'
 import { useDebouncedValue } from '@/lib/use-debounced-value'
 import { cn, formatNumber } from '@/lib/utils'
+import { AdjustStockDialog } from './AdjustStockDialog'
 import { useStockSummary } from './api'
 import { KardexSheet } from './KardexSheet'
 
@@ -28,6 +30,9 @@ export function StockPage() {
   const [status, setStatus] = useState<StockStatus | undefined>(undefined)
   const [page, setPage] = useState(1)
   const [kardex, setKardex] = useState<ProductDto | null>(null)
+  const [adjusting, setAdjusting] = useState<ProductDto | null>(null)
+  const { hasRole } = useAuth()
+  const isAdmin = hasRole('Admin')
   const debounced = useDebouncedValue(search.trim(), 300)
 
   const summary = useStockSummary()
@@ -40,11 +45,18 @@ export function StockPage() {
         title="Stock"
         description="Stock en tiempo real del depósito. Tocá un producto para ver su kardex."
         actions={
-          <Button variant="outline" asChild>
-            <Link to="/admin/ingresos/nuevo">
-              <TruckIcon /> Cargar ingreso
-            </Link>
-          </Button>
+          <div className="flex flex-wrap gap-2">
+            <Button variant="outline" asChild>
+              <Link to="/admin/stock/cortes">
+                <ClipboardCheckIcon /> Cortes de stock
+              </Link>
+            </Button>
+            <Button variant="outline" asChild>
+              <Link to="/admin/ingresos/nuevo">
+                <TruckIcon /> Cargar ingreso
+              </Link>
+            </Button>
+          </div>
         }
       />
 
@@ -101,8 +113,8 @@ export function StockPage() {
                   <TableHead>Stock</TableHead>
                   <TableHead className="hidden text-right sm:table-cell">Unidades</TableHead>
                   <TableHead className="hidden text-right sm:table-cell">Mínimo</TableHead>
-                  <TableHead className="w-12">
-                    <span className="sr-only">Kardex</span>
+                  <TableHead className={isAdmin ? 'w-24' : 'w-12'}>
+                    <span className="sr-only">Acciones</span>
                   </TableHead>
                 </TableRow>
               </TableHeader>
@@ -121,9 +133,16 @@ export function StockPage() {
                     <TableCell className="hidden text-right tabular-nums sm:table-cell">{formatNumber(p.stock.baseUnits)}</TableCell>
                     <TableCell className="hidden text-right tabular-nums text-muted-foreground sm:table-cell">{p.minStock > 0 ? p.minStock : '—'}</TableCell>
                     <TableCell>
-                      <Button variant="ghost" size="icon" aria-label={`Movimientos de ${p.name}`} onClick={(e) => (e.stopPropagation(), setKardex(p))}>
-                        <HistoryIcon />
-                      </Button>
+                      <div className="flex justify-end">
+                        {isAdmin && (
+                          <Button variant="ghost" size="icon" aria-label={`Ajustar stock de ${p.name}`} title="Ajustar stock" onClick={(e) => (e.stopPropagation(), setAdjusting(p))}>
+                            <SlidersHorizontalIcon />
+                          </Button>
+                        )}
+                        <Button variant="ghost" size="icon" aria-label={`Movimientos de ${p.name}`} onClick={(e) => (e.stopPropagation(), setKardex(p))}>
+                          <HistoryIcon />
+                        </Button>
+                      </div>
                     </TableCell>
                   </TableRow>
                 ))}
@@ -135,6 +154,7 @@ export function StockPage() {
       )}
 
       <KardexSheet product={kardex} onClose={() => setKardex(null)} />
+      <AdjustStockDialog product={adjusting} onClose={() => setAdjusting(null)} />
     </div>
   )
 }

@@ -52,6 +52,12 @@ interface Order {
   lines: OrderLine[]; noteId: string; noteNumber: number
 }
 const orders: Order[] = []
+
+// Fase 5: cortes de stock
+interface CountLine { productId: string; counted: number; theoretical: number; countedById: string; countedAt: string }
+interface StockCount { id: string; status: 'Open' | 'Closed' | 'Cancelled'; notes: string | null; startedAt: string; startedById: string; closedAt: string | null; closedById: string | null; lines: CountLine[] }
+const stockCounts: StockCount[] = []
+const ADJUSTMENT_LABELS: Record<string, string> = { breakage: 'Rotura', expired: 'Vencimiento', theft: 'Robo / faltante', loading_error: 'Error de carga', other: 'Otro' }
 let deliveryNoteSeq = 0
 let productSeq = 0
 let customerSeq = 0
@@ -215,6 +221,69 @@ export async function handleCatalog(ctx: MockContext, req: IncomingMessage, res:
       const s = { id: randomUUID(), name, taxId, phone: body.phone?.trim() || null, isActive: true }; suppliers.push(s); send(res, 201, s); return true
     }
     if (m && (m[2] === 'activate' || m[2] === 'deactivate')) { const s = suppliers.find((x) => x.id === m[1]); if (s) s.isActive = m[2] === 'activate'; send(res, 204); return true }
+  }
+
+  // ---------- Cortes de stock y ajustes (Fase 5) ----------
+  if (path === '/api/stock/adjustments' && method === 'POST') {
+    if (user.role !== 'Admin') return forbid()
+    const b = await readJson<{ productId?: string; newBaseUnits?: number; expectedCurrentBaseUnits?: number; reason?: string; detail?: string | null }>(req)
+    const p = products.find((x) => x.id === b.productId)
+    if (!p) return (problem(res, 404, 'not_found', 'No se encontró el producto.'), true)
+    if (!b.reason || !ADJUSTMENT_LABELS[b.reason]) return invalid({ reason: ['Elegí el motivo del ajuste.'] })
+    if (b.reason === 'other' && !b.detail?.trim()) return invalid({ detail: ['Contá qué pasó.'] })
+    if (b.newBaseUnits === undefined || b.newBaseUnits < 0) return invalid({ newBaseUnits: ['El stock no puede quedar negativo.'] })
+    const current = stock.get(p.id) ?? 0
+    if (current !== b.expectedCurrentBaseUnits)
+      return (problem(res, 409, 'stock_changed', `El stock de '${p.name}' cambió mientras ajustabas (ahora hay ${current} unidades). Revisalo y volvé a intentar.`), true)
+    if (b.newBaseUnits === current) return (problem(res, 422, 'adjustment_no_change', 'El stock nuevo es igual al actual: no hay nada para ajustar.'), true)
+    const label = ADJUSTMENT_LABELS[b.reason]
+    addMovement(p.id, 'ManualAdjustment', b.newBaseUnits - current, b.detail?.trim() ? `${label}: ${b.detail.trim()}` : label!, 'None', null, user.id)
+    send(res, 200, productDto(p)); return true
+  }
+  if (path.startsWith('/api/stock-counts')) {
+    if (!backOffice(user)) return forbid()
+    if (path === '/api/stock-counts' && method === 'GET') {
+      const list = stockCounts.filter((c) => !q.get('status') || c.status === q.get('status')).sort((a, b) => b.startedAt.localeCompare(a.startedAt))
+      send(res, 200, paged(list.map((c) => countListItem(ctx, c)), url)); return true
+    }
+    if (path === '/api/stock-counts' && method === 'POST') {
+      if (stockCounts.some((c) => c.status === 'Open')) return (problem(res, 409, 'stock_count_already_open', 'Ya hay un corte de stock abierto. Cerralo o anulalo antes de empezar otro.'), true)
+      const b = await readJson<{ notes?: string | null }>(req)
+      const c: StockCount = { id: randomUUID(), status: 'Open', notes: b.notes?.trim() || null, startedAt: nowIso(), startedById: user.id, closedAt: null, closedById: null, lines: [] }
+      stockCounts.push(c); send(res, 201, countDto(ctx, c)); return true
+    }
+    const lm = path.match(/^\/api\/stock-counts\/([^/]+)\/lines\/([^/]+)$/)
+    const m = lm ? null : idMatch('/api/stock-counts')
+    const c = stockCounts.find((x) => x.id === (lm?.[1] ?? m?.[1]))
+    if (!c) return (problem(res, 404, 'not_found', 'No se encontró el corte de stock.'), true)
+    if (m && !m[2] && method === 'GET') { send(res, 200, countDto(ctx, c)); return true }
+    if (c.status !== 'Open') return (problem(res, 422, 'stock_count_not_open', 'El corte de stock ya no está abierto.'), true)
+    if (lm && method === 'PUT') {
+      const p = products.find((x) => x.id === lm[2])
+      if (!p) return (problem(res, 404, 'not_found', 'No se encontró el producto.'), true)
+      const b = await readJson<{ countedBaseUnits?: number }>(req)
+      if (b.countedBaseUnits === undefined || b.countedBaseUnits < 0) return invalid({ countedBaseUnits: ['La cantidad contada no puede ser negativa.'] })
+      const line: CountLine = { productId: p.id, counted: b.countedBaseUnits, theoretical: stock.get(p.id) ?? 0, countedById: user.id, countedAt: nowIso() }
+      c.lines = [...c.lines.filter((l) => l.productId !== p.id), line]
+      send(res, 200, countLineDto(ctx, line)); return true
+    }
+    if (lm && method === 'DELETE') { c.lines = c.lines.filter((l) => l.productId !== lm[2]); send(res, 204); return true }
+    if (m?.[2] === 'close' && method === 'POST') {
+      if (c.lines.length === 0) return (problem(res, 422, 'stock_count_empty', 'No se puede cerrar un corte sin conteos.'), true)
+      for (const l of c.lines) {
+        const diff = l.counted - l.theoretical
+        if (diff === 0) continue
+        const current = stock.get(l.productId) ?? 0
+        const target = Math.max(0, current + diff)
+        if (target !== current) addMovement(l.productId, 'StockCountAdjustment', target - current, `Corte de stock${c.notes ? ` (${c.notes})` : ''}: contado ${l.counted}, sistema ${l.theoretical}`, 'StockCount', c.id, user.id)
+      }
+      Object.assign(c, { status: 'Closed', closedAt: nowIso(), closedById: user.id })
+      send(res, 200, countDto(ctx, c)); return true
+    }
+    if (m?.[2] === 'cancel' && method === 'POST') {
+      Object.assign(c, { status: 'Cancelled', closedAt: nowIso(), closedById: user.id })
+      send(res, 200, countDto(ctx, c)); return true
+    }
   }
 
   // ---------- Productos ----------
@@ -446,6 +515,29 @@ export async function handleCatalog(ctx: MockContext, req: IncomingMessage, res:
   }
 
   return false
+}
+
+// ---------------------------------------------------------------- cortes de stock
+function countLineDto(ctx: MockContext, l: CountLine) {
+  const p = products.find((x) => x.id === l.productId)!
+  const diff = l.counted - l.theoretical
+  return {
+    productId: p.id, productCode: p.code, productName: p.name, unitsPerBulk: p.unitsPerBulk, price: p.price, countedBaseUnits: l.counted,
+    theoreticalBaseUnits: l.theoretical, differenceBaseUnits: diff, differenceValue: round2((diff * p.price) / p.unitsPerBulk),
+    countedByName: userName(ctx, l.countedById) ?? '—', countedAt: l.countedAt,
+  }
+}
+const countListItem = (ctx: MockContext, c: StockCount) => ({
+  id: c.id, status: c.status, notes: c.notes, startedAt: c.startedAt, startedByName: userName(ctx, c.startedById) ?? '—', closedAt: c.closedAt,
+  closedByName: userName(ctx, c.closedById), lineCount: c.lines.length, linesWithDifference: c.lines.filter((l) => l.counted !== l.theoretical).length,
+})
+function countDto(ctx: MockContext, c: StockCount) {
+  const lines = c.lines.map((l) => countLineDto(ctx, l)).sort((a, b) => a.productName.localeCompare(b.productName))
+  return {
+    ...countListItem(ctx, c), lines,
+    missingValue: round2(lines.filter((l) => l.differenceValue < 0).reduce((a, l) => a + l.differenceValue, 0)),
+    surplusValue: round2(lines.filter((l) => l.differenceValue > 0).reduce((a, l) => a + l.differenceValue, 0)),
+  }
 }
 
 // ---------------------------------------------------------------- pedidos
